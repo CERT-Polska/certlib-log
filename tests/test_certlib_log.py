@@ -165,7 +165,29 @@ class ExampleNamedTuple(NamedTuple):
 class ExampleDataClass:
     my_data: Any
     comment: str = ''
+    def __repr__(self):
+        return f'<{self.comment}>'
 
+class ExampleSelfRefException(Exception):
+    def __init__(self, message=''):
+        super().__init__(message)
+        self.error_list = [self]
+
+example_repeating = ['Yo!']
+example_cyclic_ref_1 = {
+    'li': [
+        example_repeating,
+        {'d':
+            {'li': [
+                example_repeating,
+                {'d': None},
+            ]},
+        },
+    ],
+}
+example_cyclic_ref_1['li'][1]['d']['li'][1]['d'] = example_cyclic_ref_1  # type: ignore[index]
+example_cyclic_ref_2 = ExampleDataClass(None, comment='Self-ref!')
+example_cyclic_ref_2.my_data = example_cyclic_ref_2
 
 EXAMPLE_CUSTOM_ITEMS = {
     'foo': 'bar',
@@ -174,6 +196,15 @@ EXAMPLE_CUSTOM_ITEMS = {
     'my enum member...': ExampleEnum.FOO,
     'IPv4 address': ipaddress.IPv4Address('10.20.30.40'),
     'simple namespace': SimpleNamespace(a=42, b=[1, 2, 3]),
+    'example': example_repeating,
+    'example repeating': example_repeating,
+    'example cyclic ref 1': example_cyclic_ref_1,
+    'example cyclic ref 2': example_cyclic_ref_2,
+    'example cyclic ref 3': ExampleSelfRefException(
+        'Wenn ist das Nunstück git und Slotermeyer?',
+    ),
+    'example repeating...': [example_repeating, example_repeating],
+    'example cyclic ref 1 again': example_cyclic_ref_1,
     'my_subdict': {
         (1, 2): (1, (1, (1, {1: 0.0, float('inf'): float('inf')}))),
         ExampleSomethingWithCustomStrAndRepr(): ExampleSomethingWithCustomStrAndRepr(),
@@ -194,7 +225,13 @@ EXAMPLE_CUSTOM_ITEMS = {
             'td_minus_3d_7231s_5400us': -dt.timedelta(days=3, seconds=7231, microseconds=5400),
             'tz': dt.timezone(dt.timedelta(hours=-3, minutes=-45)),
         },
+        'example repeating...': [example_repeating, example_repeating],
+        'example cyclic ref 1': example_cyclic_ref_1,
+        'example cyclic ref 2': example_cyclic_ref_2,
         'example exception': ipaddress.AddressValueError('blah blah blah'),
+        'example cyclic ref 3': ExampleSelfRefException(
+            'Wenn ist das Nunstück git und Slotermeyer?',
+        ),
         'Numbers': [
             0,
             decimal.Decimal('123.456000'),
@@ -239,6 +276,40 @@ EXAMPLE_PREPARED_CUSTOM_OUTPUT_ITEMS = {
     'my enum member...': 'ExampleEnum.FOO',
     'IPv4 address': '10.20.30.40',
     'simple namespace': {'a': 42, 'b': [1, 2, 3]},
+    'example': ['Yo!'],
+    'example repeating': ['Yo!'],
+    'example cyclic ref 1': {
+        'li': [
+            ['Yo!'],
+            {'d':
+                {'li': [
+                    ['Yo!'],
+                    {'d': '...'},
+                ]},
+            },
+        ],
+    },
+    'example cyclic ref 2': {
+        'my_data': '...',
+        'comment': 'Self-ref!',
+    },
+    'example cyclic ref 3': {
+        'exc_type': 'test_certlib_log.ExampleSelfRefException',
+        'args': ['Wenn ist das Nunstück git und Slotermeyer?'],
+        'dict': {'error_list': ['...']},
+    },
+    'example repeating...': [['Yo!'], ['Yo!']],
+    'example cyclic ref 1 again': {
+        'li': [
+            ['Yo!'],
+            {'d':
+                {'li': [
+                    ['Yo!'],
+                    {'d': '...'},
+                ]},
+            },
+        ],
+    },
     'my_subdict': {
         '(1, 2)': [1, [1, [1, {'1': 0.0, 'inf': 'inf'}]]],
         '-> STR <-': '-> REPR <-',
@@ -256,9 +327,30 @@ EXAMPLE_PREPARED_CUSTOM_OUTPUT_ITEMS = {
             'td_minus_3d_7231s_5400us': '-(3 days, 2:00:31.005400)',
             'tz': 'UTC-03:45',
         },
+        'example repeating...': [['Yo!'], ['Yo!']],
+        'example cyclic ref 1': {
+            'li': [
+                ['Yo!'],
+                {'d':
+                    {'li': [
+                        ['Yo!'],
+                        {'d': '...'},
+                    ]},
+                },
+            ],
+        },
+        'example cyclic ref 2': {
+            'my_data': '...',
+            'comment': 'Self-ref!',
+        },
         'example exception': {
             'exc_type': 'ipaddress.AddressValueError',
             'args': ['blah blah blah'],
+        },
+        'example cyclic ref 3': {
+            'exc_type': 'test_certlib_log.ExampleSelfRefException',
+            'args': ['Wenn ist das Nunstück git und Slotermeyer?'],
+            'dict': {'error_list': ['...']},
         },
         'Numbers': [
             0,
@@ -428,6 +520,7 @@ def make_StructuredLogsFormatter_subclass(   # noqa
     before_serialize_prepared_output_data: (
         Callable[[dict[str, Any]], dict[str, Any]] | None
     ) = None,
+    after_formatStack: Callable[[str], str] | None = None,  # noqa
 ) -> type[StructuredLogsFormatter]:
 
     def _without_extra_accepted_kwargs(
@@ -494,6 +587,12 @@ def make_StructuredLogsFormatter_subclass(   # noqa
             def serialize_prepared_output_data(self, output_data):
                 return super().serialize_prepared_output_data(
                     before_serialize_prepared_output_data(output_data)
+                )
+
+        if after_formatStack is not None:
+            def formatStack(self, stack_info):
+                return after_formatStack(
+                    super().formatStack(stack_info),
                 )
 
     if prepare_submapping_key is not None:
@@ -1104,8 +1203,8 @@ class TestStructuredLogsFormatter:
 
     @pytest.fixture(params=[
         LogCase(
-            lambda logger: logger.info(
-                'Answer: %d', 42,
+            lambda logger, **kw: logger.info(
+                'Answer: %d', 42, **kw,
             ),
             expected_output_base={
                 **get_output_base(level='INFO'),
@@ -1114,8 +1213,8 @@ class TestStructuredLogsFormatter:
             },
         ),
         LogCase(
-            lambda logger: logger.error(
-                xm('Answer: {answer}', answer=42),
+            lambda logger, **kw: logger.error(
+                xm('Answer: {answer}', answer=42, **kw),
             ),
             expected_output_base={
                 **get_output_base(level='ERROR'),
@@ -1127,8 +1226,8 @@ class TestStructuredLogsFormatter:
             },
         ),
         LogCase(
-            lambda logger: logger.debug(
-                xm(deepcopy(EXAMPLE_CUSTOM_ITEMS)),
+            lambda logger, **kw: logger.debug(
+                xm(deepcopy(EXAMPLE_CUSTOM_ITEMS), **kw),
             ),
             expected_output_base={
                 **get_output_base(level='DEBUG'),
@@ -3837,6 +3936,46 @@ class TestStructuredLogsFormatter:
         self,
     ):
         TODO   # type: ignore[name-defined]
+
+
+    @pytest.mark.parametrize(
+        # (Overriding fixture)
+        'formatter_factory',
+        [
+            make_StructuredLogsFormatter_subclass(
+                after_formatStack='<|> {} <|>'.format
+            ),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ('stack_info_kw', 'expecting_stack_info'),
+        [
+            ({}, False),
+            ({'stack_info': False}, False),
+            ({'stack_info': True}, True),
+        ]
+    )
+    def test_log_using_formatter_subclass_with_customized_formatStack(  # noqa
+        self,
+        logger,
+        log_handler,
+        typical_log_case,
+        stack_info_kw,
+        expecting_stack_info,
+    ):
+        typical_log_case.logger_method_call(logger, **stack_info_kw)
+
+        assert log_handler.output_list == [{
+            **typical_log_case.expected_output_base,
+            **({'stack_info': AnyOfType(str)} if expecting_stack_info else {}),
+            'system': EXAMPLE_SYSTEM,
+            'component': EXAMPLE_COMPONENT,
+            'component_type': EXAMPLE_COMPONENT_TYPE,
+        }]
+        if expecting_stack_info:
+            stack_info = log_handler.last_output['stack_info']
+            assert stack_info.startswith('<|> Stack (most recent call last):\n')
+            assert stack_info.endswith('<|>')
 
 
     @pytest.mark.parametrize(
@@ -6749,7 +6888,7 @@ class TestSnippetsInDocumentation:
         # Prepare module `attrs` with necessary stubs:
         attrs_module = Module('attrs')
         attrs_module.has = lambda obj_type: obj_type is type(sentinel.ABC)
-        attrs_module.asdict = lambda obj: ExampleNamedTuple(str(obj), b'foo')
+        attrs_module.asdict = lambda obj, recurse: ExampleNamedTuple(str(obj), b'foo')
         monkeypatch.setitem(sys.modules, 'attrs', attrs_module)
         logger = logging.getLogger(EXAMPLE_LOGGER_NAME)
 

@@ -16,15 +16,57 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
 
 ***
 
-## Release Notes
-
-### [Unreleased] (2026-XX-XX)
+## [Unreleased] (2026-XX-XX)
 
 - TBD...
 
-### [1.0.0-rc1] (2026-11-09)
 
-#### Added
+## [1.0.0-rc2] (2026-12-19)
+
+### Added
+
+- [**lib**] Make `StructuredLogsFormatter.prepare_value` support a
+  new keyword-only argument, `currently_traversed_object_ids`, being
+  part of a new mechanism of reference cycle detection (see the
+  relevant bullet point in the *Fixed* subsection below...). Adjust
+  `StructuredLogsFormatter.PREPARE_VALUE_DEFAULT_KWARGS` accordingly.
+
+### Changed
+
+- [**lib**] Make `StructuredLogsFormatter.get_prepared_output_data` call
+  the `formatStack` method when appropriate.
+
+- [**lib**] The mechanism of cycle detection (mentioned in the *Fixed*
+  subsection below) may cause that `StructuredLogsFormatter.prepare_value`
+  will return a `'...'` string *instead of* a nested collection (such as
+  a `dict` or `list`).
+
+- [**aux**] Update *development-only* dependencies.
+
+- [**aux**] Rename the script
+  `check-with-curl-if-immune-to-ca-compromise-2026-10.bash`
+  (that were added in [1.0.0-beta9](#100-beta9-2026-11-03)) to
+  `verify-curl-distrusts-certain-insecure-ca.bash`
+  (see also the note *Required security updates for common software*
+  [below](#general-security-note) the release notes for v1.0.0-beta9).
+
+### Fixed
+
+- [**lib**] Prevent `StructuredLogsFormatter.prepare_value` from raising
+  `RecursionError`. Now reference cycles are detected and a `'...'`
+  string is returned in such cases. Part of the fix is also changing the
+  default value of `StructuredLogsFormatter.prepare_value`'s parameter
+  `dataclass_as_dict` to a custom helper (formerly, it was the standard
+  library's `dataclasses.asdict` function).
+
+- [**lib**, **docs**, **aux**] A number of minor
+  fixes/updates/cleanups/improvements (including also several *post
+  factum* edits to existing sections of the *Changelog*).
+
+
+## [1.0.0-rc1] (2026-11-09)
+
+### Added
 
 - [**lib**] Unofficial *extras* (not part of the public API): implement
   a [FastAPI](https://fastapi.tiangolo.com/)-dedicated concrete subclass
@@ -32,15 +74,16 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
   `_FastApiWebExtension` (in addition to existing `_FlaskWebExtension`).
   Contributed by [Jan Napieralski](https://github.com/R3VANEK).
 
-#### Fixed
+### Fixed
 
 - [**lib**, **docs**, **aux**] A number of minor fixes/improvements
   (including also several *post factum* fixes/updates/improvements to
   existing sections of the *Changelog*).
 
-### [1.0.0-beta9] (2026-11-03)
 
-#### Changed
+## [1.0.0-beta9] (2026-11-03)
+
+### Changed
 
 - [**lib**, **docs**] Several interface refinements/clarifications. All
   pretty small, even though -- technically speaking -- some of them are
@@ -53,7 +96,7 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
 - [**lib**, **docs**, **tests**, **aux**] A number of minor
   tweaks/enhancements.
 
-#### Security
+### Security
 
 - [**aux**] Upgrade *development*-only dependencies in `dev/dev-requirements.txt`,
   `docs/doc-requirements.txt` and `tests/test-requirements.txt`; in particular,
@@ -61,15 +104,15 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
   Intermediate CA Compromise](https://emudhra.we-have-a-problem.com/) problem
   (note that the said problem is *not* specific to this library or even to Python
   environments in general -- see the note *Required security updates for common
-  software* in the section [*General Security Notes*](#general-security-notes)
-  below).
+  software* [below](#general-security-note)).
 
 - [**aux**] In conjunction with the above, suitably enhance the
   `dev-install.bash` helper script (and other already existing `dev-*.bash`
   scripts) as well as add two new scripts: `ensure-pip-v26.2.2-or-higher.bash`
-  and `check-with-curl-if-immune-to-ca-compromise-2026-10.bash`. For more
+  and `check-with-curl-if-immune-to-ca-compromise-2026-10.bash` [UPDATE: later
+  renamed to `verify-curl-distrusts-certain-insecure-ca.bash`]. For more
   information, see the note *Required security updates for common software*
-  in the section [*General Security Notes*](#general-security-notes) below.
+  [below](#general-security-note).
 
 - [**aux**] Implement some other security fixes/updates/enhancements --
   related to CI (GitHub *workflows*...) and/or to installing and upgrading
@@ -79,23 +122,17 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
   -- so that the `dev-install.bash` script is able to verify them by running
   `pip` with the `--require-hashes` flag.
 
+#### General Security Note
 
-### [1.0.0-beta8 and earlier...]
+This version of the library is released after a global security incident,
+known as [eMudhra Intermediate CA Compromise](https://emudhra.we-have-a-problem.com/).
 
-#### Note
-
-It was deemed unnecessary to provide detailed information about all these
-early pre-releases.
-
-
-[Unreleased]: https://github.com/CERT-Polska/certlib-log/compare/v1.0.0-rc1...main
-[1.0.0-rc1]: https://github.com/CERT-Polska/certlib-log/compare/v1.0.0-beta9...v1.0.0-rc1
-[1.0.0-beta9]: https://github.com/CERT-Polska/certlib-log/compare/v1.0.0-beta8...v1.0.0-beta9
-[1.0.0-beta8 and earlier...]: https://github.com/CERT-Polska/certlib-log/compare/initial-commit...v1.0.0-beta8
-
-***
-
-## General Security Notes
+While the `certlib.log` library itself is not affected by the incident,
+many kinds of software are -- including typical Python environments and
+package installation tools as well as some of the utilities specified by
+`certlib.log` as its *development-only* dependencies (recommended for
+use when developing the library itself). That's why we include the
+following warning.
 
 !!! warning "Required security updates for common software"
 
@@ -103,8 +140,8 @@ early pre-releases.
     Compromise](https://emudhra.we-have-a-problem.com/), affects many
     kinds of software. Python environments are no exception -- most of
     them are **likely affected** [until vulnerable software is upgraded](https://discuss.python.org/t/information-for-python-users-regarding-emudhra-emsign-ca-certificate-security-incident/109576).
-    In particular, all installations of **[`pip`](https://pip.pypa.io/)
-    older than version 26.2.2** are typically[^1] **affected**.
+    In particular, all versions of **[`pip`](https://pip.pypa.io/) older
+    than 26.2.2** are typically[^1] **affected**.
 
     [^1]: There are some exceptions. For example, certain operating
     systems offer modified variants of `pip` that refrain from using
@@ -127,8 +164,9 @@ early pre-releases.
         -- to use system certificates in addition to **`pip`**'s vendored
         ones).
 
-        In both cases, the [basic countermeasure](https://pip.pypa.io/en/stable/topics/secure-installs/)
-        is to force **`pip`** to *verify the SHA-256 hash* of each
+        In both cases, the [basic workaround](https://pip.pypa.io/en/stable/topics/secure-installs/)
+        -- before upgrading **`pip`** to version **26.2.2** or newer --
+        is to force **`pip`** to *verify the cryptographic hash* of each
         package before it is installed, while also *disallowing source
         distributions*.
 
@@ -173,6 +211,21 @@ early pre-releases.
     *virtual environment*'s **`pip`** to install/upgrade any packages
     without worry -- **provided that** your operating system's trusted
     certificate store has also been suitably upgraded (here let us note
-    that yet another script, **[`check-with-curl-if-immune-to-ca-compromise-2026-10.bash`](https://github.com/CERT-Polska/certlib-log/blob/main/check-with-curl-if-immune-to-ca-compromise-2026-10.bash)**,
-    might help verify that -- assuming the **[`curl`](https://curl.se/)**
+    that yet another script, **[`verify-curl-distrusts-certain-insecure-ca.bash`](https://github.com/CERT-Polska/certlib-log/blob/main/verify-curl-distrusts-certain-insecure-ca.bash)**,
+    might help you verify that -- assuming the **[`curl`](https://curl.se/)**
     tool is available and uses the system's trusted certificate store).
+
+
+## [1.0.0-beta8 and earlier...]
+
+### Note
+
+It was deemed unnecessary to provide detailed information about all these
+early pre-releases.
+
+
+[Unreleased]: https://github.com/CERT-Polska/certlib-log/compare/v1.0.0-rc2...main
+[1.0.0-rc2]: https://github.com/CERT-Polska/certlib-log/compare/v1.0.0-rc1...v1.0.0-rc2
+[1.0.0-rc1]: https://github.com/CERT-Polska/certlib-log/compare/v1.0.0-beta9...v1.0.0-rc1
+[1.0.0-beta9]: https://github.com/CERT-Polska/certlib-log/compare/v1.0.0-beta8...v1.0.0-beta9
+[1.0.0-beta8 and earlier...]: https://github.com/CERT-Polska/certlib-log/compare/initial-commit...v1.0.0-beta8
