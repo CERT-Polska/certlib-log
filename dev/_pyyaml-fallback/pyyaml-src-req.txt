@@ -6,6 +6,6 @@
 #
 --no-binary :all:
 
-pyyaml==6.0.3 \
-    --hash=sha256:d76623373421df22fb4cf8817020cbb7ef15c725b9d5e45f17e189bfc384190f
+pyyaml==6.0.5 \
+    --hash=sha256:0a4ff1cc504d5eb9d6b29df2b701379809d9a98a6d30c09a0ae135feb9b3b5f4
     # via -r pyyaml-src-req.in
