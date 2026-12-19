@@ -53,11 +53,13 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
 ### Fixed
 
 - [**lib**] Prevent `StructuredLogsFormatter.prepare_value` from raising
-  `RecursionError`. Now reference cycles are detected and a `'...'`
-  string is returned in such cases. Part of the fix is also changing the
+  `RecursionError`: now reference cycles are detected and a `'...'`
+  string is returned in such cases (part of the fix is also changing the
   default value of `StructuredLogsFormatter.prepare_value`'s parameter
-  `dataclass_as_dict` to a custom helper (formerly, it was the standard
+  `dataclass_as_dict` to a custom helper; formerly, it was the standard
   library's `dataclasses.asdict` function).
+  Reported ([\#35](https://github.com/CERT-Polska/certlib-log/issues/35))
+  by [Bulek](https://github.com/bulkowy).
 
 - [**lib**, **docs**, **aux**] A number of minor
   fixes/updates/cleanups/improvements (including also several *post
