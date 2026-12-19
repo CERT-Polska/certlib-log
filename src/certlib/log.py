@@ -1151,6 +1151,7 @@ from collections.abc import (
     Iterator,
     Mapping,
     MutableMapping,
+    MutableSet,
     Sequence,
     Set,
 )
@@ -1748,14 +1749,22 @@ class StructuredLogsFormatter(logging.Formatter):
           `formatException` method is *not* invoked, and the log record's
           `exc_text` attribute is *not* set);
 
+        * when it comes to the [`formatStack`][logging.Formatter.formatStack]
+          method: it is not directly invoked, but it might be invoked
+          indirectly, via `formatMessage` and [`get_prepared_output_data`][],
+          with the log record's `stack_info` as the sole argument (if it
+          is a *truthy* object; it is expected to be a string); note that
+          the default implementation of `formatStack`, inherited from
+          [`logging.Formatter`][], just returns its argument without any
+          modifications;
+
         * the string returned by `formatMessage` becomes the return value
           of *this* method (so this method *never* appends to that string
-          any *formatted traceback* or *formatted stack information*, and
-          it does *not* invoke [`formatStack`][logging.Formatter.formatStack]
-          either); the returned string is supposed to represent the *output
-          data* dict after serialization -- therefore, it should already
-          include, among others, any exception/stack information, if such
-          stuff was requested and obtained;
+          any *formatted traceback* or *formatted stack information*); the
+          returned string is supposed to represent the *output data* dict
+          after serialization -- therefore, it should already include,
+          among others, any exception/stack information, if such stuff
+          had been requested and obtained;
 
         * regarding how the target value of the log record's `message`
           attribute is determined: if the `msg` attribute of the given
@@ -2155,7 +2164,9 @@ class StructuredLogsFormatter(logging.Formatter):
     """
     Default values of all [`StructuredLogsFormatter.format_timestamp`][]'s
     *keyword-only* parameters (this mapping may come in handy when you
-    extend that method in a subclass...).
+    extend that method in a subclass...). If the signature of that method
+    is modified in a future version of the library, the content of this
+    mapping will change accordingly.
     """
 
     def get_prepared_output_data(self, record: logging.LogRecord) -> dict[str, OutputValue]:
@@ -2308,9 +2319,14 @@ class StructuredLogsFormatter(logging.Formatter):
         pass_thru_types: tuple[type, ...] = (str, int, float, bool, type(None)),
         exclude_from_seq_types: tuple[type, ...] = (str, bytes, bytearray),
         is_dataclass: Callable[[object], bool] = dataclasses.is_dataclass,
-        dataclass_as_dict: Callable[[Any], dict[str, object]] = dataclasses.asdict,
+        dataclass_as_dict: Callable[[Any], dict[str, object]] = lambda obj: {
+            # Not using `dataclasses.asdict()`, as we handle recursion our way...
+            (name := f.name): getattr(obj, name)  # type: ignore[name-defined]
+            for f in dataclasses.fields(obj)
+        },
         vars_types: tuple[type, ...] = (types.SimpleNamespace,),
         last_resort: Callable[[object], OutputValue] = repr,
+        currently_traversed_object_ids: MutableSet[int] | None = None,
         **kwargs: Any,
     ) -> OutputValue:
         """
@@ -2348,6 +2364,21 @@ class StructuredLogsFormatter(logging.Formatter):
         received via the **`exclude_from_seq_types`** parameter, is
         (typically) converted to a [`list`][].
 
+        If a recursive call encounters an object that is already being
+        traversed (a reference cycle), it is not traversed again;
+        instead, `'...'` is returned as the object's representation. To
+        detect cycles, the default implementation of this method passes
+        a set of active `id()`s via the `currently_traversed_object_ids`
+        keyword argument. Each object's `id()` remains in this set for
+        the duration of the object traversal, and is removed once its
+        traversal finishes.
+
+        !!! note
+
+            The mechanism described above causes that a `'...'` string
+            may be produced *instead of* a traversable object (such as a
+            [`dict`][] or [`list`][]) if a reference cycle is detected.
+
         ??? tip "Subclass implementation tip"
 
             When extending this method in a subclass, you may want to make
@@ -2377,7 +2408,7 @@ class StructuredLogsFormatter(logging.Formatter):
                     base_is_dataclass = _BASE_KWARGS["is_dataclass"]
                     base_dataclass_as_dict = _BASE_KWARGS["dataclass_as_dict"]
                     return (base_dataclass_as_dict(obj) if base_is_dataclass(obj)
-                            else attrs.asdict(obj))
+                            else attrs.asdict(obj, recurse=False))
 
                 def prepare_value(
                     self,
@@ -2414,15 +2445,14 @@ class StructuredLogsFormatter(logging.Formatter):
             Namely:
 
             * the set of actually recognized (not just ignored) optional
-              keyword arguments may be expanded (but not narrowed);
+              keyword arguments may be expanded (but not narrowed!);
             * default values of optional keyword arguments may change.
 
             !!! note
 
                 This means that the content of
                 **[`StructuredLogsFormatter.PREPARE_VALUE_DEFAULT_KWARGS`][]**
-                may change as well (except that no keys will be removed
-                in *non-major* versions).
+                may change accordingly.
 
             However, regarding any changes in *non-major* versions, it is
             still guaranteed that:
@@ -2438,106 +2468,120 @@ class StructuredLogsFormatter(logging.Formatter):
               return a string -- even though its exact format may change
               in a *minor* version).
         """
-        if isinstance(value, to_str_types):
-            if isinstance(value, dt.timedelta):
-                return _pretty_timedelta_str(value)
-            return str(value)
+        value_id = id(value)
+        try:
+            if isinstance(value, to_str_types):
+                if isinstance(value, dt.timedelta):
+                    return _pretty_timedelta_str(value)
+                return str(value)
 
-        if (prepare_nonfinite_float is not None
-              and isinstance(value, float)
-              and not math.isfinite(value)):
-            # Let us be, by default, compliant with JSON specification
-            # (which does not include NaN/Infinity/-Infinity numbers).
-            return prepare_nonfinite_float(value)
+            if (prepare_nonfinite_float is not None
+                  and isinstance(value, float)
+                  and not math.isfinite(value)):
+                # Let us be, by default, compliant with JSON specification
+                # (which does not include NaN/Infinity/-Infinity numbers).
+                return prepare_nonfinite_float(value)
 
-        if isinstance(value, pass_thru_types):
-            return value
+            if isinstance(value, pass_thru_types):
+                return value
 
-        kwargs.update(
-            to_str_types=to_str_types,
-            prepare_nonfinite_float=prepare_nonfinite_float,
-            pass_thru_types=pass_thru_types,
-            exclude_from_seq_types=exclude_from_seq_types,
-            is_dataclass=is_dataclass,
-            dataclass_as_dict=dataclass_as_dict,
-            last_resort=last_resort,
-        )
+            if currently_traversed_object_ids is None:
+                currently_traversed_object_ids = {value_id}
+            elif value_id not in currently_traversed_object_ids:
+                currently_traversed_object_ids.add(value_id)
+            else:
+                return '...'  # Reference cycle detected.
 
-        if isinstance(value, Mapping):
-            # Any *mapping* => convert it to a *dict*.
-            prepare_key = self.prepare_submapping_key
-            prepare_value = self.prepare_value
-            return {
-                prepare_key(key): prepare_value(val, **kwargs)
-                for key, val in value.items()
-            }
-
-        if isinstance(value, type):
-            # A runtime *type* (*class*) => convert it to a *str*...
-            module = getattr(value, '__module__', '<unknown module>')
-            qualname = getattr(value, '__qualname__', '<unknown type>')
-            full_qualified_type_name = (
-                qualname if module == 'builtins'
-                else f'{module}.{qualname}'
+            kwargs.update(
+                to_str_types=to_str_types,
+                prepare_nonfinite_float=prepare_nonfinite_float,
+                pass_thru_types=pass_thru_types,
+                exclude_from_seq_types=exclude_from_seq_types,
+                is_dataclass=is_dataclass,
+                dataclass_as_dict=dataclass_as_dict,
+                last_resort=last_resort,
+                currently_traversed_object_ids=currently_traversed_object_ids,
             )
-            return self.prepare_value(full_qualified_type_name, **kwargs)
 
-        if isinstance(value, BaseException):
-            # An *exception instance* => convert it to a *dict* of the
-            # crucial exception's components (type, arguments, etc.).
-            exc_components = {
-                key: val
-                for key, val in (
-                    ('exc_type', type(value)),
-                    ('args', getattr(value, 'args', None)),
-                    ('dict', getattr(value, '__dict__', None)),
+            if isinstance(value, Mapping):
+                # Any *mapping* => convert it to a *dict*.
+                prepare_key = self.prepare_submapping_key
+                prepare_value = self.prepare_value
+                return {
+                    prepare_key(key): prepare_value(val, **kwargs)
+                    for key, val in value.items()
+                }
+
+            if isinstance(value, type):
+                # A runtime *type* (*class*) => convert it to a *str*...
+                module = getattr(value, '__module__', '<unknown module>')
+                qualname = getattr(value, '__qualname__', '<unknown type>')
+                full_qualified_type_name = (
+                    qualname if module == 'builtins'
+                    else f'{module}.{qualname}'
                 )
-                if val
-            }
-            return self.prepare_value(exc_components, **kwargs)
+                return self.prepare_value(full_qualified_type_name, **kwargs)
 
-        if isinstance(value, Sequence) and not isinstance(value, exclude_from_seq_types):
-            seq = cast(Sequence[object], value)
+            if isinstance(value, BaseException):
+                # An *exception instance* => convert it to a *dict* of the
+                # crucial exception's components (type, arguments, etc.).
+                exc_components = {
+                    key: val
+                    for key, val in (
+                        ('exc_type', type(value)),
+                        ('args', getattr(value, 'args', None)),
+                        ('dict', getattr(value, '__dict__', None)),
+                    )
+                    if val
+                }
+                return self.prepare_value(exc_components, **kwargs)
 
-            if (len(seq) == 3
-                  and seq[0] is type(seq[1])
-                  and isinstance(seq[1], BaseException)
-                  and (seq[2] is None
-                       or type(seq[2]) is types.TracebackType)):
-                # A sequence of 3 items: exception type, that type's
-                # instance and traceback (or None) => treat it as if
-                # it was just the *exception instance*...
-                return self.prepare_value(seq[1], **kwargs)
+            if isinstance(value, Sequence) and not isinstance(value, exclude_from_seq_types):
+                seq = cast(Sequence[object], value)
 
-            if (isinstance(seq, tuple)
-                  and callable(dict_from_this := getattr(seq, '_asdict', None))):
-                # A tuple with an `_asdict()` method  (presumably,
-                # a *named tuple*) => try to use that method to
-                # convert this tuple (presumably, to a *dict*).
-                try:
-                    d = dict_from_this()
-                except TypeError:
-                    pass
-                else:
-                    return self.prepare_value(d, **kwargs)
+                if (len(seq) == 3
+                      and seq[0] is type(seq[1])
+                      and isinstance(seq[1], BaseException)
+                      and (seq[2] is None
+                           or type(seq[2]) is types.TracebackType)):
+                    # A sequence of 3 items: exception type, that type's
+                    # instance and traceback (or None) => treat it as if
+                    # it was just the *exception instance*...
+                    return self.prepare_value(seq[1], **kwargs)
 
-            # Some other sequence => convert it to a *list*.
-            prepare_value = self.prepare_value
-            return [
-                prepare_value(val, **kwargs)
-                for val in seq
-            ]
+                if (isinstance(seq, tuple)
+                      and callable(dict_from_this := getattr(seq, '_asdict', None))):
+                    # A tuple with an `_asdict()` method  (presumably,
+                    # a *named tuple*) => try to use that method to
+                    # convert this tuple (presumably, to a *dict*).
+                    try:
+                        d = dict_from_this()
+                    except TypeError:
+                        pass
+                    else:
+                        return self.prepare_value(d, **kwargs)
 
-        if is_dataclass(value):
-            # A *dataclass instance* (we're sure it's not a type, see the
-            # type-dedicated check earlier...) => convert it to a *dict*.
-            return self.prepare_value(dataclass_as_dict(value), **kwargs)
+                # Some other sequence => convert it to a *list*.
+                prepare_value = self.prepare_value
+                return [
+                    prepare_value(val, **kwargs)
+                    for val in seq
+                ]
 
-        if isinstance(value, vars_types):
-            return self.prepare_value(vars(value), **kwargs)
+            if is_dataclass(value):
+                # A *dataclass instance* (we're sure it's not a type, see the
+                # type-dedicated check earlier...) => convert it to a *dict*.
+                return self.prepare_value(dataclass_as_dict(value), **kwargs)
 
-        # Any other object...
-        return last_resort(value)
+            if isinstance(value, vars_types):
+                return self.prepare_value(vars(value), **kwargs)
+
+            # Any other object...
+            return last_resort(value)
+
+        finally:
+            if currently_traversed_object_ids is not None:
+                currently_traversed_object_ids.discard(value_id)
 
     # *Note*: the `type: ignore[...]` comment below prevents *mypy* from
     # rejecting `Final` nested in `ClassVar` (which is OK in Python 3.13
@@ -2553,7 +2597,11 @@ class StructuredLogsFormatter(logging.Formatter):
     """
     Default values of all [`StructuredLogsFormatter.prepare_value`][]'s
     *keyword-only* parameters (this mapping may come in handy when you
-    extend that method in a subclass...).
+    extend that method in a subclass...). If the signature of that method
+    is modified in a future version of the library, the content of this
+    mapping will change accordingly (note that some kinds of changes may
+    even be made in *minor* versions -- see the *Interface exclusion*
+    note in the method's description).
     """
 
     def prepare_submapping_key(self, key: object) -> str:
@@ -2894,14 +2942,6 @@ class StructuredLogsFormatter(logging.Formatter):
                     etx_value = self.formatException(xm_ei)  # noqa
                     handle_output_item(etx_key, etx_value)
 
-        # * ...its `stack_info` attribute (if worth including):
-        si_key = attr_to_key.get('stack_info', 'stack_info')
-        if (si_key is not None
-            and (xm_si := xm_instance.stack_info)
-            and self._is_xm_stack_info_significant(xm_si, record.stack_info)
-        ):
-            handle_output_item(si_key, xm_si)
-
         # * ...and any *extra data* (stored in its `data` attribute):
         for key, value in xm_instance.data.items():
             handle_output_item(key, value)
@@ -2919,19 +2959,6 @@ class StructuredLogsFormatter(logging.Formatter):
             xm_ei is not rec_ei  # (<- Fast check first)
             and isinstance(xm_ei, tuple)
             and xm_ei != rec_ei
-        )
-
-    @staticmethod
-    def _is_xm_stack_info_significant(xm_si: bool | str, rec_si: str | None) -> bool:
-        return (not rec_si) or (
-            # If `record.stack_info` is *not* a *falsy* object, then
-            # the `ExtendedMessage` instance's `stack_info` attribute,
-            # -- to be considered *significant* -- needs to be a `str`
-            # *different* from `record.stack_info`. So a flag value
-            # (True) is considered *insignificant* in such a case.
-            xm_si is not rec_si  # (<- Fast check first)
-            and isinstance(xm_si, str)
-            and xm_si != rec_si
         )
 
     def _extract_output_from_record(
@@ -2962,9 +2989,10 @@ class StructuredLogsFormatter(logging.Formatter):
                 # Already handled by `_extract_output_from_xm()`.
                 continue
             else:
-                if (exc_info_3none and rec_attr in ('exc_info', 'exc_text')
-                    or (rec_attr == 'exc_text' and not record.exc_info)  # [sic!]
-                ):
+                if rec_attr == 'stack_info' and value:
+                    value = self.formatStack(value)
+                elif (exc_info_3none and rec_attr in ('exc_info', 'exc_text')
+                      or (rec_attr == 'exc_text' and not record.exc_info)):  # [sic!]
                     value = None
                 key = attr_to_key.get(rec_attr, rec_attr)
 
@@ -4643,7 +4671,7 @@ class _Extension(abc.ABC):
     any extra -- required and/or optional -- keyword arguments. The only
     requirement is to pass the received `keyword` parameter's value to
     the base implementation of `__init__()` (called with `super()`) as
-    a keyword argument also named `keyword`.
+    a keyword argument named `keyword`.
 
     The interface of each instance includes the following hook methods
     (see their individual descriptions...):
@@ -4738,7 +4766,7 @@ class _Extension(abc.ABC):
         The default implementation of this method does nothing.
 
         The mechanism described above allows *extensions* to defer the
-        completion of their setup until *the corresponding* call to the
+        completion of their setup until the corresponding call to the
         `_complete_ext_setup()` function is made. This should happen
         when the component/application in use is ready for this (for
         example, just after the creation of the web application object
@@ -5158,7 +5186,6 @@ class _ExtraAutoMakerSourcesExtension(_Extension):
                 err_messages.append(
                     f'{source!a} does not expose callable `get_auto_makers()`'
                 )
-
         err_messages += (
             (
                 f'{key=!a} is claimed by more than one auto-maker '
@@ -5167,6 +5194,7 @@ class _ExtraAutoMakerSourcesExtension(_Extension):
             for key, sources_seq in key_to_source_seq.items()
             if len(sources_seq) > 1
         )
+
         if err_messages:
             listing = '; '.join(sorted(err_messages))
             raise RuntimeError(
@@ -5339,7 +5367,7 @@ class _FastApiWebExtension(_WebExtension):
     @_ctx_cached('req', fallback_result=None)
     def request_host(self) -> str | None:
         request = self.req.start_arg
-        request_host: str | None = request.headers.get("host")
+        request_host: str | None = request.headers.get('host')
         return request_host
 
     @_auto_maker
@@ -5367,7 +5395,7 @@ class _FastApiWebExtension(_WebExtension):
     @_ctx_cached('req', fallback_result=None)
     def user_agent(self) -> str | None:
         request = self.req.start_arg
-        user_agent: str | None = request.headers.get("user-agent")
+        user_agent: str | None = request.headers.get('user-agent')
         return user_agent
 
     @_auto_maker
@@ -5401,8 +5429,8 @@ class _OpinionatedConfCorrectorImpl:
       assigned to that key is not a `str` object.)
 
     * Load the default *extension* (pointed to by the class attributes
-      `DEFAULT_EXTENSION_FACTORY` and `DEFAULT_EXTENSION_FACTORY_KWARGS`);
-      then, if the `conf_corrector_params` dict contains the `"extensions"`
+      `DEFAULT_EXTENSION_FACTORY` and `DEFAULT_EXTENSION_FACTORY_KWARGS`).
+      Then, if the `conf_corrector_params` dict contains the `"extensions"`
       item, load all *extensions* it specifies (see the description of
       the `extensions` param below...) -- in alphabetical order of the
       *extension* class names. It should be noted here that the order of
