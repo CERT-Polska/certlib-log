@@ -137,11 +137,11 @@ The 1.0.0-beta9 version of the library was released after a global
 security incident, known as [eMudhra Intermediate CA
 Compromise](https://emudhra.we-have-a-problem.com/).
 
-While the `certlib.log` library itself was not affected by the incident,
+While the `certlib.log` module itself was not affected by the incident,
 many kinds of software were -- including typical Python environments and
 package installation tools as well as some of the utilities specified by
-`certlib.log` as its *development-only* dependencies (recommended for
-use when developing the library itself).
+`certlib.log` as its *development-only* dependencies (intended for use
+when developing the library itself).
 
 That's why we included the following warning.
 
