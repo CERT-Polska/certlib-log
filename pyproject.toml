@@ -20,7 +20,13 @@ maintainers = [
 ]
 license = "BSD-3-Clause"
 license-files = ["LICENSE.txt"]
-keywords = ["logging", "structured logging", "formatting", "library"]
+keywords = [
+    "structured logging",
+    "logging",
+    "log formatting",
+    "json logs",
+    "library",
+]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
