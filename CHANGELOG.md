@@ -16,9 +16,13 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
 
 ***
 
-## [Unreleased] (2026-XX-XX)
+## [Unreleased]
 
-- TBD...
+- [**aux**] Minor edits to the `certlib.log` package metadata in
+  `pyproject.toml`.
+
+- [**docs**] A bunch of *post factum* edits to existing sections of the
+  *Changelog*.
 
 
 ## [1.0.0-rc2] (2026-12-19)
@@ -27,14 +31,17 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
 
 - [**lib**] Make `StructuredLogsFormatter.prepare_value` support a
   new keyword-only argument, `currently_traversed_object_ids`, being
-  part of a new mechanism of reference cycle detection (see the
+  part of the new mechanism of reference cycle detection (see the
   relevant bullet point in the *Fixed* subsection below...). Adjust
   `StructuredLogsFormatter.PREPARE_VALUE_DEFAULT_KWARGS` accordingly.
 
 ### Changed
 
-- [**lib**] Make `StructuredLogsFormatter.get_prepared_output_data` call
-  the `formatStack` method when appropriate.
+- [**lib**] Make `StructuredLogsFormatter.get_prepared_output_data`
+  apply the `formatStack` method to a log record's `stack_info` attribute
+  when appropriate (note, however, that the default implementation of
+  `formatStack`, inherited from `logging.Formatter`, just returns its
+  argument intact).
 
 - [**lib**] The mechanism of cycle detection (mentioned in the *Fixed*
   subsection below) may cause that `StructuredLogsFormatter.prepare_value`
@@ -126,15 +133,17 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
 
 #### General Security Note
 
-This version of the library is released after a global security incident,
-known as [eMudhra Intermediate CA Compromise](https://emudhra.we-have-a-problem.com/).
+The 1.0.0-beta9 version of the library was released after a global
+security incident, known as [eMudhra Intermediate CA
+Compromise](https://emudhra.we-have-a-problem.com/).
 
-While the `certlib.log` library itself is not affected by the incident,
-many kinds of software are -- including typical Python environments and
+While the `certlib.log` library itself was not affected by the incident,
+many kinds of software were -- including typical Python environments and
 package installation tools as well as some of the utilities specified by
 `certlib.log` as its *development-only* dependencies (recommended for
-use when developing the library itself). That's why we include the
-following warning.
+use when developing the library itself).
+
+That's why we included the following warning.
 
 !!! warning "Required security updates for common software"
 
@@ -156,18 +165,18 @@ following warning.
 
     !!! warning "Implications for installation tools -- `pip` as example"
 
-        Careless use of an affected **`pip`** version -- including
-        using **`pip`** to upgrade itself -- poses the risk of injecting
-        malicious software into your system.
+        Careless use of an affected **`pip`** version (older than
+        **v26.2.2**) -- including using **`pip`** to upgrade itself --
+        poses the risk of injecting malicious software into your system.
 
-        The same risk occurs when **`pip`** itself is patched, but the
-        operating system's trusted certificate store is still affected
-        (given that the default behavior of **`pip`** is -- since v24.2
-        -- to use system certificates in addition to **`pip`**'s vendored
-        ones).
+        The same risk occurs when **`pip`** itself has already been
+        upgraded, but the operating system's trusted certificate store
+        is still affected (because the default behavior of **`pip`** --
+        since v24.2 -- is to use system certificates in addition to
+        **`pip`**'s vendored ones).
 
         In both cases, the [basic workaround](https://pip.pypa.io/en/stable/topics/secure-installs/)
-        -- before upgrading **`pip`** to version **26.2.2** or newer --
+        -- before performing the relevant upgrades in a secure way --
         is to force **`pip`** to *verify the cryptographic hash* of each
         package before it is installed, while also *disallowing source
         distributions*.
@@ -197,12 +206,17 @@ following warning.
     To upgrade them along with the rest of your *development installation*
     of **`certlib.log`**:
 
-      1. Check out the **v1.0.0-beta9** (or later) **[source
+      1. Ensure your **operating system's trusted certificate** store has
+         been upgraded (using relevant mechanisms your system provides)
+         to an unaffected version.
+      2. Check out the **`certlib.log` v1.0.0-beta9** (or later) **[source
          code](https://github.com/CERT-Polska/certlib-log.git)**.
-      2. Activate your **`certlib.log`**-dedicated *virtual environment*.
-      3. Run the **`dev-install.bash`** script. Its hardened version will
-         securely upgrade all relevant packages (in particular, **`pip`**
-         and **`certifi`**) within the *virtual environment*.
+      3. Activate your **`certlib.log`**-dedicated *virtual environment*.
+         **Do *not* use `pip`** yet!
+      4. Run the **[`dev-install.bash`](https://github.com/CERT-Polska/certlib-log/blob/main/dev-install.bash)**
+         script. Its hardened version will securely upgrade the relevant
+         packages (in particular, **`pip`** and **`certifi`**) within the
+         *virtual environment*.
 
     There is also a separate script, **[`ensure-pip-v26.2.2-or-higher.bash`](https://github.com/CERT-Polska/certlib-log/blob/main/ensure-pip-v26.2.2-or-higher.bash)**,
     which securely upgrades only **`pip`** (if older than **26.2.2**).
@@ -214,15 +228,13 @@ following warning.
     without worry -- **provided that** your operating system's trusted
     certificate store has also been suitably upgraded (here let us note
     that yet another script, **[`verify-curl-distrusts-certain-insecure-ca.bash`](https://github.com/CERT-Polska/certlib-log/blob/main/verify-curl-distrusts-certain-insecure-ca.bash)**,
-    might help you verify that -- assuming the **[`curl`](https://curl.se/)**
+    may help you verify that -- assuming the **[`curl`](https://curl.se/)**
     tool is available and uses the system's trusted certificate store).
 
 
 ## [1.0.0-beta8 and earlier...]
 
-### Note
-
-It was deemed unnecessary to provide detailed information about all these
+It was deemed unnecessary to provide detailed information about these
 early pre-releases.
 
 
