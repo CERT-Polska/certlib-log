@@ -4854,18 +4854,23 @@ class _WebExtension(_Extension):
         *callbacks* -- so that they will be automatically called for
         each HTTP request:
 
-        * `on_request_start()` -- when the request handling starts;
+        * `on_request_start()` -- when the request handling starts,
+          exactly *once* per request.
 
-        * `on_request_finish()` -- when the request handling finishes;
-          generally, this callback should be set up in a way that will
-          cause it to be called regardless of whether the response
+        * `on_request_finish()` -- when the request handling is about to
+          finish, so that the response status code is already known; it
+          must only be called *before* `on_request_cleanup()` (see below).
+          Generally, `on_request_finish()` should be set up in a way that
+          will cause it to be called regardless of whether the response
           indicates a success or an error; however, depending on the
-          specifics of the web framework in use, the call is allowed
-          to be skipped in rare cases of serious internal errors;
+          specifics of the web framework in use, the call is allowed to
+          be skipped in rare cases of serious internal errors (this is
+          not recommended, but allowed).
 
         * `on_request_cleanup()` -- *must* be set up in a way that will
-          guarantee it is *always* called as a part of the after-request
-          cleanup, *also* in cases of serious internal errors.
+          guarantee it is *always* called exactly *once* per request, as
+          a part of the unconditional after-request cleanup, *also* in
+          cases of serious internal errors.
         """
         raise NotImplementedError
 
@@ -5054,17 +5059,17 @@ class _WebExtension(_Extension):
     @_auto_maker
     @abc.abstractmethod
     def request_path(self) -> str | None:
-        """Current HTTP request's path."""
+        """Current request's path."""
 
     @_auto_maker
     @abc.abstractmethod
     def query_string(self) -> str | None:
-        """Current HTTP request's query string."""
+        """Current request's query string."""
 
     @_auto_maker
     @abc.abstractmethod
     def user_agent(self) -> str | None:
-        """Current request's User-Agent."""
+        """Current request's `User-Agent`."""
 
     @_auto_maker
     @abc.abstractmethod
