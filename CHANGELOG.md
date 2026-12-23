@@ -14,12 +14,22 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
     non-major *release candidate* versions -- _**until**_ the final
     _**1.0.0**_ version is released.
 
+!!! note
+
+    Subsections titled *Unofficial* refer to *unofficial extras* which
+    are *not* part of the *public API* (so they are not covered by the
+    *Semantic Versioning* compatibility guarantees).
+
 ***
 
 ## [Unreleased]
 
+### Added
+
 - [**aux**] Make the `test` part of the *development-only* dependencies
   include [`requests`](https://pypi.org/project/requests/).
+
+### Fixed
 
 - [**lib**, **docs**, **aux**] A number of minor
   fixes/updates/cleanups/improvements (including also several *post
@@ -76,19 +86,18 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
 
 ## [1.0.0-rc1] (2026-11-09)
 
-### Added
-
-- [**lib:unofficial**] Unofficial *extras* (not part of the public API):
-  implement a [FastAPI](https://fastapi.tiangolo.com/)-dedicated concrete
-  subclass of the (`_opinionated_conf_corrector`-related) `_WebExtension`
-  class: `_FastApiWebExtension` (in addition to existing `_FlaskWebExtension`).
-  Contributed by [Jan Napieralski](https://github.com/R3VANEK).
-
 ### Fixed
 
 - [**lib**, **docs**, **aux**] A number of minor fixes/improvements
   (including also several *post factum* fixes/updates/improvements to
   existing sections of the *Changelog*).
+
+### Unofficial
+
+- [**lib**] A [FastAPI](https://fastapi.tiangolo.com/)-dedicated concrete
+  subclass of the (`_opinionated_conf_corrector`-related) `_WebExtension`
+  class: `_FastApiWebExtension` (in addition to existing `_FlaskWebExtension`).
+  Contributed by [Jan Napieralski](https://github.com/R3VANEK).
 
 
 ## [1.0.0-beta9] (2026-11-03)
