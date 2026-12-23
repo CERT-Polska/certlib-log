@@ -18,11 +18,12 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
 
 ## [Unreleased]
 
-- [**aux**] Minor edits to the `certlib.log` package metadata in
-  `pyproject.toml`.
+- [**aux**] Make the `test` part of the *development-only* dependencies
+  include [`requests`](https://pypi.org/project/requests/).
 
-- [**docs**] A bunch of *post factum* edits to existing sections of the
-  *Changelog*.
+- [**lib**, **docs**, **aux**] A number of minor
+  fixes/updates/cleanups/improvements (including also several *post
+  factum* edits to existing sections of the *Changelog*).
 
 
 ## [1.0.0-rc2] (2026-12-19)
