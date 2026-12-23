@@ -2368,8 +2368,8 @@ class StructuredLogsFormatter(logging.Formatter):
         traversed (a reference cycle), it is not traversed again;
         instead, `'...'` is returned as the object's representation. To
         detect cycles, the default implementation of this method passes
-        a set of active `id()`s via the `currently_traversed_object_ids`
-        keyword argument. Each object's `id()` remains in this set for
+        a set of active [`id`][]s via the `currently_traversed_object_ids`
+        keyword argument. Each object's [`id`][] remains in this set for
         the duration of the object traversal, and is removed once its
         traversal finishes.
 
@@ -4284,6 +4284,7 @@ def _record_factory_with_auto_makers_and_record_hooks_impl(
                     f"--- Logging error ({__name__!a}-related) ---\n"
                     f"FAILED to auto-make log record's {rec_attr!a}!\n"
                     f"{traceback.format_exc()}\n"
+                    f"{''.join(traceback.format_stack())}\n"
                 )
             continue
 
@@ -4321,7 +4322,7 @@ def _clear_auto_makers_and_internal_record_hooks_related_global_state() -> None:
 def _as_sorted_dict(mapping: Mapping[HashableT, T]) -> dict[HashableT, T]:
     """
     Return a new dict equivalent to the given mapping -- but with keys
-    sorted by their `str()` representations.
+    sorted by their [`str`][] representations.
 
     >>> _as_sorted_dict({'c': 3, 'd': 4, 'a': 1})
     {'a': 1, 'c': 3, 'd': 4}
@@ -4690,7 +4691,7 @@ class _Extension(abc.ABC):
 
         @_auto_maker
         def http_request_host(self) -> str | None:
-            '''Domain name or host requested by the client.'''
+            '''Domain name (host) requested by the client.'''
             # *Note*: because we implement this *auto-maker* just as an
             # instance method, we have access to `self` (the instance of
             # our *extension*), with any methods/attributes it provides.
@@ -4731,8 +4732,9 @@ class _Extension(abc.ABC):
         Returns a mapping that maps *output data* keys to *auto-maker*
         callables (or *dotted paths* pointing to such callables) --
         to be added to the `auto_makers` dict being processed by
-        `_opinionated_conf_corrector` (regarding only the keys that
-        are *not* already included in that dict).
+        `_opinionated_conf_corrector` (note that only the keys the
+        `auto_makers` dict does *not* already contain will be added
+        to it).
 
         The default implementation of this method should be sufficient
         in most cases. It automatically collects, as *auto-makers*, all
@@ -4778,6 +4780,9 @@ class _Extension(abc.ABC):
         `corrector_conf_params["extensions"]`, as the `"keyword"` item
         in the arguments mapping assigned to the respective *extension*
         factory).
+
+        (Sounds complicated? Don't panic, it is not! See the example in
+        the `_OpinionatedConfCorrectorImpl` docs...)
         """
 
     #
@@ -4805,7 +4810,7 @@ class _Extension(abc.ABC):
 
     __constructor_kwargs: Mapping[str, Any]
 
-    def __new__(cls, **kwargs: Any) -> Self:
+    def __new__(cls, /, **kwargs: Any) -> Self:
         self = super().__new__(cls)
         self.__constructor_kwargs = kwargs
         return self
@@ -4887,11 +4892,16 @@ class _WebExtension(_Extension):
 
     def on_request_start(self, req_start_arg: Any = None) -> None:
         """
-        Intended to be called near the start of request handling.
+        Intended to be always called once -- near the start of
+        request handling.
 
         The argument (`req_start_arg`) is supposed to be a
         web-framework-specific representation of any necessary
-        information -- especially about the HTTP *request*.
+        information -- especially about the HTTP *request*. It
+        is assigned to the `start_arg` attribute of the `self.req`
+        object (which is an *instance-local* and *context-local*
+        namespace, created by this method, dedicated just for
+        this particular request).
         """
         self.req = req_ctx = types.SimpleNamespace(
             start_arg=req_start_arg,
@@ -4903,11 +4913,15 @@ class _WebExtension(_Extension):
 
     def on_request_finish(self, req_finish_arg: Any = None) -> None:
         """
-        Intended to be called near the end of request handling.
+        Intended to be called near the end of request handling
+        -- when the response status code is already known (but
+        always *before* the call to `on_request_cleanup()`!).
 
         The argument (`req_finish_arg`) is supposed to be a
         web-framework-specific representation of any necessary
-        information -- especially about the HTTP *response*.
+        information -- especially about the HTTP *response*. It
+        is passed to the `determine_response_status()` method to
+        obtain the response status code.
         """
         self._access_logger.info(xm(
             response_status=self.determine_response_status(req_finish_arg),
@@ -4916,7 +4930,11 @@ class _WebExtension(_Extension):
         self.req.access_log_entry_emitted = True
 
     def on_request_cleanup(self) -> None:
-        """Intended to be called on the unconditional after-request cleanup."""
+        """
+        Intended to be called always once -- as part of the
+        unconditional after-request cleanup, *also* in cases
+        of serious internal errors.
+        """
         try:
             if not self.req.access_log_entry_emitted:
                 self._access_logger.warning(xm(
@@ -4955,6 +4973,7 @@ class _WebExtension(_Extension):
         # (See the docstring of the `remote_x_forwarded_for` *auto-maker*)
         if addresses := self.determine_all_x_forwarded_for():
             if len(addresses) == 1:
+                # Basic sanity checks (not a full validation).
                 addr = addresses[0]
                 illegal_chars = set(addr) - self._IP_CHARS
                 if not illegal_chars:
@@ -4971,14 +4990,18 @@ class _WebExtension(_Extension):
                     'than 1 value (namely: {} values)',
                     len(addresses),
                 ))
+        # (Note: the lack of `X-Forwarded-For` addresses is *not*
+        # considered worth logging a *request defect* warning.)
         return None
 
     @abc.abstractmethod
     def determine_all_x_forwarded_for(self) -> list[str] | None:
+        """All IP addresses from the request's `X-Forwarded-For` header(s)."""
         raise NotImplementedError
 
     @abc.abstractmethod
     def determine_response_status(self, req_finish_arg: Any, /) -> int | None:
+        """An integer being the HTTP response's status code (if available)."""
         raise NotImplementedError
 
     #
@@ -5021,7 +5044,7 @@ class _WebExtension(_Extension):
     @_auto_maker
     @abc.abstractmethod
     def request_host(self) -> str | None:
-        """Domain name or host requested by the client."""
+        """Domain name (host) requested by the client."""
 
     @_auto_maker
     @abc.abstractmethod
@@ -5046,7 +5069,12 @@ class _WebExtension(_Extension):
     @_auto_maker
     @abc.abstractmethod
     def request_id(self) -> str | None:
-        """Internal request ID used for correlation between systems."""
+        """
+        Internal request ID used for correlation between systems.
+
+        Should be taken from the request's header the name of which is
+        the value of the `_WebExtension.REQUEST_ID_HEADER` constant.
+        """
 
     #
     # Auxiliary/internal stuff...
@@ -5079,7 +5107,7 @@ class _WebExtension(_Extension):
 class _DefaultExtension(_Extension):
 
     """
-    The only *extension* always loaded by `_opinionated_conf_corrector`
+    The only extension *always* loaded by `_opinionated_conf_corrector`
     -- providing common stuff (including some general-use *auto-makers*).
     """
 
@@ -5433,18 +5461,17 @@ class _OpinionatedConfCorrectorImpl:
       Then, if the `conf_corrector_params` dict contains the `"extensions"`
       item, load all *extensions* it specifies (see the description of
       the `extensions` param below...) -- in alphabetical order of the
-      *extension* class names. It should be noted here that the order of
-      any further *extension*-related operations is always the order in
-      which they were loaded.
+      *extension* class names. **Important**: the order of any further
+      *extension*-related operations is always the order in which the
+      *extensions* were loaded.
 
     * From all loaded *extensions*, get the *auto-makers* they provide
       (by calling each *extension*'s `get_auto_makers()`) and add them
       to the `auto_makers` dict; only an *auto-maker* whose *output data*
-      key is *not* already included in that dict will be added to it
-      (others are ignored). *Important:* at most one *auto-maker* from
-      *extensions* is allowed per *output data* key (that is, any
-      *auto-maker key* conflicts between *extensions* will cause an
-      error).
+      key is *not* already included in that dict are added (others are
+      ignored). **However**, at most *one auto-maker from all extensions*
+      is allowed per *output data* key (that is, any *auto-maker key*
+      conflicts between *extensions* cause an error).
 
     * From all loaded *extensions*, get the *record attribute to output
       data key* mappings they provide (by calling each *extension*'s
@@ -5491,7 +5518,8 @@ class _OpinionatedConfCorrectorImpl:
     code -- the `_complete_ext_setup()` function (which is provided by
     this module), passing to it a keyword argument whose name matches
     that string -- to complete the setup of those *extensions* (see the
-    documentation for the `_Extension.complete_setup` method).
+    documentation for the `_Extension.complete_setup` method, as well as
+    the relevant parts of the example below...).
 
     ***
 
@@ -5500,13 +5528,14 @@ class _OpinionatedConfCorrectorImpl:
 
     * `component_type` -- a string specifying the *type* of the component
       that is currently run (e.g.: `"web"`, `"worker"`...). *Note* that
-      this param *must* be specified if the `defaults` dict received by
+      this param **must** be specified if the `defaults` dict received by
       the corrector does not include the `"component_type"` item.
 
     * `extensions` -- a mapping that maps *extension factory* callables,
       or *dotted paths* pointing to such callables, to mappings of
       keyword arguments to these callables (see the documentation for
-      the `_Extension` class...).
+      the `_Extension` class, as well as the relevant parts of the
+      example below...).
 
     * `base_record_attr_to_output_key_overrides` -- a mapping the items
       of which are used to update the `base_record_attr_to_output_key`
@@ -5583,7 +5612,8 @@ class _OpinionatedConfCorrectorImpl:
 
     ***
 
-    Example usage for a *Flask*-based application:
+    Example logging setup with the use of `_opinionated_conf_corrector`
+    configured for a *Flask*-based application:
 
     ```python
     import logging.config

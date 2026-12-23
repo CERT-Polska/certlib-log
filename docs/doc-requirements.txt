@@ -463,8 +463,8 @@ platformdirs==4.12.4 \
     # via
     #   black
     #   mkdocs-get-deps
-pygments==2.21.0 \
-    --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9
+pygments==2.21.1 \
+    --hash=sha256:25abec17e464ad42ce80606a0f2f9d9097c59868e168ec41f28620c1d74f15e6
     # via mkdocs-material
 pymdown-extensions==12.1 \
     --hash=sha256:4a254b771acfcddc6c110a7f4590d818f1f849e2d5aacf69b4b07c8dd2a9700d

@@ -1,3 +1,4 @@
 --only-binary :all:
 
 pytest>=9.0
+requests
