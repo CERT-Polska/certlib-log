@@ -32,6 +32,7 @@ import random
 import re
 import sys
 import textwrap
+import threading
 import time as time_module
 import types
 import uuid
@@ -71,6 +72,7 @@ from unittest.mock import (
 )
 
 import pytest
+import requests
 
 project_root_path = pathlib.Path(__file__).resolve(strict=True).parent.parent
 sys.path.insert(0, str(project_root_path / 'src'))
@@ -838,6 +840,28 @@ def once_in(prng) -> Callable[[int], bool]:
     def once_in_impl(n):
         return prng.randint(1, n) == 1
     return once_in_impl
+
+
+@pytest.fixture
+def run_in_thread() -> Generator[Callable[..., contextlib.ExitStack]]:
+    meta_stack = contextlib.ExitStack()
+
+    def run_in_thread_impl(func, *args, **kwargs) -> contextlib.ExitStack:
+        thread = threading.Thread(
+            target=func,
+            name=func.__name__,
+            args=args,
+            kwargs=kwargs,
+            daemon=True,
+        )
+        stack = meta_stack.enter_context(contextlib.ExitStack())
+        thread.start()
+        stack.callback(thread.join, timeout=10)
+        return stack
+
+    yield run_in_thread_impl
+
+    meta_stack.close()
 
 
 @pytest.fixture(autouse=True)
@@ -7295,6 +7319,185 @@ class TestSnippetsInDocumentation:
     # Tests related to snippets in unofficial extra stuff docstrings
 
 
+    def test_extra_non_public_context_vars_sourced_web_extension_snippet(
+        self,
+        monkeypatch,
+        run_in_thread,
+        snippet_finder,
+        get_actual_output_list,
+        expected_utc_formatted_timestamp,
+    ):
+        snippet = snippet_finder.lookup(
+            substring='"keyword": "extension_setup",',
+        )
+
+        # * Prepare necessary helper stuff:
+
+        my_silly_app = Module('my_silly_app')
+        monkeypatch.setitem(sys.modules, 'my_silly_app', my_silly_app)
+        monkeypatch.setenv('CERT_LOG_TRUSTED_PROXIES', '10.9.8.7 127.0.0.1 10.3.2.1')
+
+        def get_expected_output_base(**kw):
+            output_base = get_output_base(**kw)
+            output_base |= {
+                'timestamp': expected_utc_formatted_timestamp,
+                # From `defaults` in config snippet:
+                'system': 'MyOwn',
+                'component': 'SillyApp',
+                'component_type': 'web',
+                # From `_DefaultExtension`:
+                'py_ver': '.'.join(map(str, sys.version_info[:3])),
+                'tid': AnyOfType(int),
+            }
+            # From `_DefaultExtension`:
+            del output_base['thread_id']
+            return output_base
+
+        # * Actual test:
+
+        with self._finally_undoing_our_tweaks_to_root_logger():
+            exec(snippet, my_silly_app.__dict__)
+
+            silly_app = my_silly_app.SillyApp()
+            silly_app_with_logging = my_silly_app.LoggingWSGIMiddleware(silly_app)
+
+            with my_silly_app.dev_server(silly_app_with_logging) as srv, \
+                 run_in_thread(srv.serve_forever) as stack:
+                stack.callback(srv.shutdown)
+                url_prefix = f'http://127.0.0.1:{srv.server_port}'
+                requests.post(
+                    url_prefix + '/sir/Bedivere?questions=none',
+                    headers={
+                        'X-CERT-Request-ID': '123',
+                        'X-Forwarded-For': 'Nie z tej beczki',  # <- Wrong...
+                        'User-Agent': 'Smith',
+                    },
+                )
+                requests.get(
+                    url_prefix + '/sir/Bedivere',
+                    headers={
+                        'X-CERT-Request-ID': '456-siedem-osiem',
+                        'X-Forwarded-For': '10.20.30.40',  # <- OK.
+                        'User-Agent': 'Dana Scully',
+                    },
+                )
+                requests.request(
+                    'SILLY_ERROR',
+                    url_prefix + '?questions=none',
+                    headers={
+                        'X-CERT-Request-ID': '997',
+                        'X-Forwarded-For': '10.20.30.40',  # <- OK.
+                        'User-Agent': "Smith's young brother",
+                    },
+                )
+
+        actual_output_list = get_actual_output_list()
+        assert actual_output_list == [
+            {
+                # Automatically emitted *access log* entry:
+                **get_expected_output_base(level='INFO'),
+                'func': 'on_request_cleanup',
+                'logger': 'certlib.log.WEB_ACCESS',
+                'query_string': 'questions=none',
+                'remote_direct_ip': '127.0.0.1',
+                'remote_ip': '127.0.0.1',
+                'request_duration_ms': AnyOfType(float),
+                'request_host': f'127.0.0.1:{srv.server_port}',
+                'request_id': '123',
+                'request_method': 'POST',
+                'request_path': '/sir/Bedivere',
+                'response_status': 403,
+                'user_agent': 'Smith',
+            },
+            {
+                # Automatically emitted *request defect warning* entry:
+                **get_expected_output_base(level='WARNING'),
+                'func': '_log_request_defects',
+                'logger': 'certlib.log._ContextVarsSourcedWebExtension.request_defects',
+                'message': (
+                    "`X-Forwarded-For` contains character(s) "
+                    "that can never be part of an IP address: "
+                    "' ', 'N', 'i', 'j', 'k', 't', 'z'"
+                ),
+                'query_string': 'questions=none',
+                'remote_direct_ip': '127.0.0.1',
+                'remote_ip': '127.0.0.1',
+                'request_host': f'127.0.0.1:{srv.server_port}',
+                'request_id': '123',
+                'request_method': 'POST',
+                'request_path': '/sir/Bedivere',
+                'user_agent': 'Smith',
+            },
+            {
+                # `SillyApp`-emitted entry:
+                **get_expected_output_base(level='INFO'),
+                'func': '__call__',
+                'logger': 'root',
+                'message': "Getting '/sir/Bedivere'",
+                'remote_direct_ip': '127.0.0.1',
+                'remote_ip': '10.20.30.40',
+                'remote_x_forwarded_for': '10.20.30.40',
+                'request_host': f'127.0.0.1:{srv.server_port}',
+                'request_id': '456-siedem-osiem',
+                'request_method': 'GET',
+                'request_path': '/sir/Bedivere',
+                'src': '<string>',
+                'thread_name': 'serve_forever',
+                'user_agent': 'Dana Scully',
+            },
+            {
+                # Automatically emitted *access log* entry:
+                **get_expected_output_base(level='INFO'),
+                'func': 'on_request_cleanup',
+                'logger': 'certlib.log.WEB_ACCESS',
+                'remote_direct_ip': '127.0.0.1',
+                'remote_ip': '10.20.30.40',
+                'remote_x_forwarded_for': '10.20.30.40',
+                'request_duration_ms': AnyOfType(float),
+                'request_host': f'127.0.0.1:{srv.server_port}',
+                'request_id': '456-siedem-osiem',
+                'request_method': 'GET',
+                'request_path': '/sir/Bedivere',
+                'response_status': 200,
+                'user_agent': 'Dana Scully',
+            },
+            {
+                # Automatically emitted *access log* entry:
+                **get_expected_output_base(level='WARNING'),
+                'exc_info': {
+                    'exc_type': 'ValueError',
+                    'args': ['silly error triggered'],
+                },
+                'exc_text': AnyOfType(str),
+                'func': 'on_request_cleanup',
+                'logger': 'certlib.log.WEB_ACCESS',
+                'message': 'Undetermined `response_status`! (assuming 500)',
+                'query_string': 'questions=none',
+                'remote_direct_ip': '127.0.0.1',
+                'remote_ip': '10.20.30.40',
+                'remote_x_forwarded_for': '10.20.30.40',
+                'request_duration_ms': AnyOfType(float),
+                'request_host': f'127.0.0.1:{srv.server_port}',
+                'request_id': '997',
+                'request_method': 'SILLY_ERROR',
+                'request_path': '/',
+                'response_status': 500,
+                'user_agent': "Smith's young brother",
+            },
+            {
+                # Automatically emitted *WSGI error* entry:
+                **get_expected_output_base(level='ERROR'),
+                'func': 'flush',
+                'logger': 'my_silly_app.dev_server',
+                'message': AnyOfType(str),
+                'src': '<string>',
+                'thread_name': 'serve_forever',
+            },
+        ]
+        last = actual_output_list[-1]
+        assert last['message'].startswith("WSGI error(s): 'Traceback")
+
+
     def test_extra_non_public_opinionated_conf_corrector_snippets(
         self,
         monkeypatch,
@@ -7446,20 +7649,20 @@ class TestSnippetsInDocumentation:
                 'message': 'Inside request handler',
             },
             {
-                # *** Automatically emitted *access log* entry ***
-                **get_expected_output_base(level='INFO'),
-                **expected_request_specific_output_items,    # <- Notice this.
-                'func': 'on_request_finish',
-                'logger': 'certlib.log.WEB_ACCESS',
-                'response_status': 404,                      # <- Notice this.
-                'request_duration_ms': AnyOfType(float),     # <- Notice this.
-            },
-            {
                 **get_expected_output_base(level='WARNING'),
                 **expected_request_specific_output_items,    # <- Notice this.
                 'func': 'test_extra_non_public_opinionated_conf_corrector_snippets',
                 'logger': 'my_flask_based_app.views',
                 'message': 'Before after-request cleanup',
+            },
+            {
+                # *** Automatically emitted *access log* entry ***
+                **get_expected_output_base(level='INFO'),
+                **expected_request_specific_output_items,    # <- Notice this.
+                'func': 'on_request_cleanup',
+                'logger': 'certlib.log.WEB_ACCESS',
+                'response_status': 404,                      # <- Notice this.
+                'request_duration_ms': AnyOfType(float),     # <- Notice this.
             },
             {
                 **get_expected_output_base(level='WARNING'),

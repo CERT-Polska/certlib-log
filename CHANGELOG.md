@@ -31,9 +31,70 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
 
 ### Fixed
 
+- [**lib**] The internal *auto-makers*-driving machinery no longer makes
+  unnecessary calls to *auto-makers* and related hooks during checking
+  whether its custom log record factory wrapper is already set.
+  ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
+
 - [**lib**, **docs**, **aux**] A number of minor
   fixes/updates/cleanups/improvements (including also several *post
   factum* edits to existing sections of the *Changelog*).
+
+### Unofficial
+
+- [**lib**, **docs**] Add yet another subclass of `_WebExtension`:
+  `_ContextVarsSourcedWebExtension` -- to help correctly configure
+  logging (including emitting *access logs*  automatically as well
+  as providing `_WebExtension`-specific *auto-makers*...) for web
+  applications based on libraries/frameworks for which there is
+  no dedicated subclass of `_WebExtension`.
+  ([\#37](https://github.com/CERT-Polska/certlib-log/issues/37))
+
+- [**lib**, **docs**] Modify/enhance and reorganize the responsibilities
+  of `_WebExtension`'s methods: `on_request_start`, `on_request_finish`
+  and `on_request_cleanup`. In particular, `on_request_cleanup` (rather
+  than `on_request_finish`) is now responsible for measuring durations
+  of requests and emitting *access logs* (formerly it emitted an *access
+  log* entry only if `on_request_finish` had not done that). When it comes
+  to `on_request_finish`, it just sets the actual value of the `self.req`
+  namespace's `response_status` attribute (which is also new); also, from
+  now on, `on_request_finish` is allowed to be called more than once per
+  request (unlike the other two methods). Moreover, `on_request_cleanup`
+  (rather than `on_request_start`) is now responsible for emitting any
+  logs with *request defect* warnings; this change also serves as a
+  bugfix -- by avoiding the previously occurring premature accesses to
+  `self.req`'s attributes (at a time when some of them had not yet been
+  set), which caused `AttributeError`, preventing *request defect*
+  warnings from being properly logged.
+  ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
+
+- [**lib**, **docs**] Clarify in `_WebExtension.request_host`'s docstring
+  that this method is supposed to return only the value of the current
+  request's `Host` header (if present), *not* falling back to anything
+  else. Consequently, adjust subclasses' `request_host` implementations
+  where needed. ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
+
+- [**lib**, **docs**] Make the `_WebExtension.on_request_start` method
+  verify that the extension setup has been *completed* (i.e., that the
+  required call to the `_complete_ext_setup` function has been made),
+  raising a `RuntimeError` if it has not.
+  ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
+
+- [**lib**, **docs**] Make the `_complete_ext_setup` function raise a
+  `KeyError` if the name of a keyword argument passed to it does not
+  match any actually instantiated *extension*'s `keyword`.
+  ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
+
+- [**lib**] `_WebExtension`: rename two attributes of the `self.req`
+  namespace: `verified_remote_ip` and `verified_x_forwarded_for` -- to,
+  respectively, `__verified_remote_ip` and `__verified_x_forwarded_for`.
+  The intent is to emphasize that *no other code* should ever touch them.
+  ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
+
+- [**lib**] `_WebExtension`'s methods `determine_and_verify_remote_ip`
+  and `determine_and_verify_x_forwarded_for`: make the detection of
+  request defects slightly more strict by rejecting empty addresses.
+  ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
 
 
 ## [1.0.0-rc2] (2026-12-19)
