@@ -42,6 +42,14 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
 
 ### Unofficial
 
+- [**lib**, **docs**] Add yet another subclass of `_WebExtension`:
+  `_ContextVarsSourcedWebExtension` -- to help correctly configure
+  logging (including emitting *access logs*  automatically as well
+  as providing `_WebExtension`-specific *auto-makers*...) for web
+  applications based on libraries/frameworks for which there is
+  no dedicated subclass of `_WebExtension`.
+  ([\#37](https://github.com/CERT-Polska/certlib-log/issues/37))
+
 - [**lib**, **docs**] Modify/enhance and reorganize the responsibilities
   of `_WebExtension`'s methods: `on_request_start`, `on_request_finish`
   and `on_request_cleanup`. In particular, `on_request_cleanup` (rather
