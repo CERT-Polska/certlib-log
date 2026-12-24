@@ -7446,20 +7446,20 @@ class TestSnippetsInDocumentation:
                 'message': 'Inside request handler',
             },
             {
-                # *** Automatically emitted *access log* entry ***
-                **get_expected_output_base(level='INFO'),
-                **expected_request_specific_output_items,    # <- Notice this.
-                'func': 'on_request_finish',
-                'logger': 'certlib.log.WEB_ACCESS',
-                'response_status': 404,                      # <- Notice this.
-                'request_duration_ms': AnyOfType(float),     # <- Notice this.
-            },
-            {
                 **get_expected_output_base(level='WARNING'),
                 **expected_request_specific_output_items,    # <- Notice this.
                 'func': 'test_extra_non_public_opinionated_conf_corrector_snippets',
                 'logger': 'my_flask_based_app.views',
                 'message': 'Before after-request cleanup',
+            },
+            {
+                # *** Automatically emitted *access log* entry ***
+                **get_expected_output_base(level='INFO'),
+                **expected_request_specific_output_items,    # <- Notice this.
+                'func': 'on_request_cleanup',
+                'logger': 'certlib.log.WEB_ACCESS',
+                'response_status': 404,                      # <- Notice this.
+                'request_duration_ms': AnyOfType(float),     # <- Notice this.
             },
             {
                 **get_expected_output_base(level='WARNING'),

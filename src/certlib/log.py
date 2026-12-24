@@ -4265,7 +4265,11 @@ def _record_factory_with_auto_makers_and_record_hooks_impl(
 ) -> logging.LogRecord:
     flag = _record_factory_with_auto_makers_and_record_hooks_impl_confirm_flag
     if flag is not None:
-        flag.append(None)  # (<- Making the `flag` list *truthy*)
+        # Here we just confirm that this log record factory is active,
+        # so let us make the `flag` list *truthy* and return without
+        # calling any hooks/*auto-makers*.
+        flag.append(None)
+        return record_factory_being_wrapped(*args, **kwargs)
 
     record = record_factory_being_wrapped(*args, **kwargs)
     record_attrs: dict[str, object] = record.__dict__
@@ -4690,14 +4694,14 @@ class _Extension(abc.ABC):
     concrete subclass of `_Extension`):
 
         @_auto_maker
-        def http_request_host(self) -> str | None:
-            '''Domain name (host) requested by the client.'''
+        def request_host(self) -> str | None:
+            '''Current request's `Host` (only that header's value, if any).'''
             # *Note*: because we implement this *auto-maker* just as an
             # instance method, we have access to `self` (the instance of
             # our *extension*), with any methods/attributes it provides.
-            request = self.get_cur_request()  # <- Let's assume it exists...
-            if request is not None:
-                return request.host
+            headers = self.get_req_headers()  # <- Let's assume it exists...
+            if headers is not None:
+                return headers.get('Host')
             return None
     """
 
@@ -4706,9 +4710,13 @@ class _Extension(abc.ABC):
 
     def __init__(self, *, keyword: str | None = None):
         if keyword is not None:
-            callbacks = self._keyword_to_complete_setup_callbacks[keyword]
+            callbacks = self._keyword_to_complete_setup_callbacks.setdefault(
+                keyword, collections.deque(),
+            )
             callbacks.append(self.complete_setup)
+            callbacks.append(self._mark_setup_completed)
         self._keyword = keyword
+        self._setup_completed = False
 
     @property
     def keyword(self) -> str | None:
@@ -4795,8 +4803,8 @@ class _Extension(abc.ABC):
     # Auxiliary/internal stuff...
 
     _keyword_to_complete_setup_callbacks: ClassVar[
-        collections.defaultdict[str, collections.deque[Callable[..., None]]]
-    ] = collections.defaultdict(collections.deque)
+        dict[str, collections.deque[Callable[..., None]]]
+    ] = {}
 
     def __init_subclass__(cls, /, **kwargs: Any):
         super().__init_subclass__(**kwargs)
@@ -4826,6 +4834,9 @@ class _Extension(abc.ABC):
 
     def __str__(self) -> str:
         return f'`{self!a}`'
+
+    def _mark_setup_completed(self, *_: Any) -> None:
+        self._setup_completed = True
 
 
 class _WebExtension(_Extension):
@@ -4865,12 +4876,20 @@ class _WebExtension(_Extension):
           indicates a success or an error; however, depending on the
           specifics of the web framework in use, the call is allowed to
           be skipped in rare cases of serious internal errors (this is
-          not recommended, but allowed).
+          not recommended, but allowed). Unlike the other two callbacks,
+          this one is allowed to be called more than once per request
+          (but only the last call will matter).
 
         * `on_request_cleanup()` -- *must* be set up in a way that will
           guarantee it is *always* called exactly *once* per request, as
           a part of the unconditional after-request cleanup, *also* in
           cases of serious internal errors.
+
+        In the case of instances of concrete `_WebExtension` subclasses,
+        the *setup completion* (the call to the `_complete_ext_setup()`
+        function with a suitable keyword argument) is mandatory. Failing
+        to do so causes that the `on_request_start()` method will always
+        raise a `RuntimeError`.
         """
         raise NotImplementedError
 
@@ -4881,9 +4900,9 @@ class _WebExtension(_Extension):
         *instance-local* and *context-local* namespace, intended to be a
         `types.SimpleNamespace` object. That namespace:
 
-        * is supposed to store and make available to the *extension*'s
-          instance methods (especially those implementing *auto-makers*)
-          any contextual data related to the current HTTP request;
+        * is supposed to keep any contextual data related to the current
+          HTTP request, making that data available to the *extension*'s
+          instance methods (especially those implementing *auto-makers*);
 
         * is created by the `on_request_start()` method, and populated
           by it with certain attributes -- in particular, the `start_arg`
@@ -4905,16 +4924,18 @@ class _WebExtension(_Extension):
         information -- especially about the HTTP *request*. It
         is assigned to the `start_arg` attribute of the `self.req`
         object (which is an *instance-local* and *context-local*
-        namespace, created by this method, dedicated just for
-        this particular request).
+        namespace, created by this method, dedicated for this
+        particular request).
         """
+        self._verify_setup_completed()
         self.req = req_ctx = types.SimpleNamespace(
             start_arg=req_start_arg,
             start_time=time.perf_counter(),
-            access_log_entry_emitted=False,
+            request_defects=collections.deque(),
+            response_status=None,
         )
-        req_ctx.verified_remote_ip = self.determine_and_verify_remote_ip()
-        req_ctx.verified_x_forwarded_for=self.determine_and_verify_x_forwarded_for()
+        req_ctx.__verified_remote_ip = self.determine_and_verify_remote_ip()
+        req_ctx.__verified_x_forwarded_for = self.determine_and_verify_x_forwarded_for()
 
     def on_request_finish(self, req_finish_arg: Any = None) -> None:
         """
@@ -4926,27 +4947,48 @@ class _WebExtension(_Extension):
         web-framework-specific representation of any necessary
         information -- especially about the HTTP *response*. It
         is passed to the `determine_response_status()` method to
-        obtain the response status code.
+        obtain the response status code, which is then assigned
+        to the `response_status` attribute of the `self.req`
+        namespace object.
         """
-        self._access_logger.info(xm(
-            response_status=self.determine_response_status(req_finish_arg),
-            request_duration_ms=self._get_request_duration_ms(),
-        ))
-        self.req.access_log_entry_emitted = True
+        self.req.response_status = self.determine_response_status(req_finish_arg)
 
     def on_request_cleanup(self) -> None:
         """
         Intended to be called always once -- as part of the
         unconditional after-request cleanup, *also* in cases
         of serious internal errors.
+
+        In particular, it measures the duration of request
+        handling and emits an *access log* entry recording
+        the request (including also the response status code).
+
+        Finally, it deletes the `self.req` namespace object.
         """
         try:
-            if not self.req.access_log_entry_emitted:
+            request_duration_ms = self._get_request_duration_ms()
+            response_status = self.req.response_status
+            if response_status is not None:
+                self._access_logger.info(xm(
+                    response_status=response_status,
+                    request_duration_ms=request_duration_ms,
+                ))
+            else:
                 self._access_logger.warning(xm(
-                    'Undetermined `response_status`! (500?)',
-                    request_duration_ms=self._get_request_duration_ms(),
+                    'Undetermined `response_status`! (assuming 500)',
+                    response_status=500,
+                    request_duration_ms=request_duration_ms,
                     exc_info=True,
                 ))
+            self._log_request_defects()
+        except:
+            self._logger.error(xm(
+                'Exception occurred while executing {!a}! (access '
+                'log entry may or may not have been emitted!)',
+                self.on_request_cleanup,
+                exc_info=True,
+            ))
+            raise
         finally:
             del self.req
 
@@ -4954,9 +4996,10 @@ class _WebExtension(_Extension):
     def determine_and_verify_remote_ip(self) -> str | None:
         # (See the docstring of the `remote_ip` *auto-maker*)
         remote_direct_ip = self.remote_direct_ip()
-        if remote_direct_ip is None:
-            self._request_defects_logger.warning(xm(
-                'No remote IP?! (`remote_direct_ip()` returned None)'
+        if not remote_direct_ip:
+            self.req.request_defects.append(xm(
+                'No remote IP?! (`remote_direct_ip()` returned {!a})',
+                remote_direct_ip,
             ))
             return None
 
@@ -4980,17 +5023,24 @@ class _WebExtension(_Extension):
             if len(addresses) == 1:
                 # Basic sanity checks (not a full validation).
                 addr = addresses[0]
-                illegal_chars = set(addr) - self._IP_CHARS
-                if not illegal_chars:
-                    return addr.lower()  # (might be IPv6...)
+                if addr:
+                    illegal_chars = set(addr) - self._IP_CHARS
+                    if not illegal_chars:
+                        return addr.lower()  # (might be IPv6...)
 
-                self._request_defects_logger.warning(xm(
-                    '`X-Forwarded-For` contains character(s) '
-                    'that cannot be part of an IP address: {}',
-                    ', '.join(map(ascii, sorted(illegal_chars)))
-                ))
+                    self.req.request_defects.append(xm(
+                        '`X-Forwarded-For` contains character(s) '
+                        'that can never be part of an IP address: {}',
+                        lambda: ', '.join(map(ascii, sorted(illegal_chars)))
+                    ))
+                else:
+                    self.req.request_defects.append(xm(
+                        'It looks as if `X-Forwarded-For` was '
+                        'present, but with an empty value ({!a})',
+                        addr,
+                    ))
             else:
-                self._request_defects_logger.warning(xm(
+                self.req.request_defects.append(xm(
                     '`X-Forwarded-For` contains more '
                     'than 1 value (namely: {} values)',
                     len(addresses),
@@ -5023,7 +5073,7 @@ class _WebExtension(_Extension):
         header is set (for more information, see the description of the
         `remote_x_forwarded_for` *auto-maker*).
         """
-        remote_ip: str | None = self.req.verified_remote_ip
+        remote_ip: str | None = self.req.__verified_remote_ip
         return remote_ip
 
     @_auto_maker
@@ -5038,7 +5088,7 @@ class _WebExtension(_Extension):
 
         If the expectation in question is not met, `None` is returned.
         """
-        remote_x_forwarded_for: str | None = self.req.verified_x_forwarded_for
+        remote_x_forwarded_for: str | None = self.req.__verified_x_forwarded_for
         return remote_x_forwarded_for
 
     @_auto_maker
@@ -5049,7 +5099,7 @@ class _WebExtension(_Extension):
     @_auto_maker
     @abc.abstractmethod
     def request_host(self) -> str | None:
-        """Domain name (host) requested by the client."""
+        """Current request's `Host` (only that header's value, if any)."""
 
     @_auto_maker
     @abc.abstractmethod
@@ -5097,6 +5147,24 @@ class _WebExtension(_Extension):
         cls._request_defects_logger = logging.getLogger(
             f'{cls._logger.name}.request_defects'
         )
+
+    def _verify_setup_completed(self) -> None:
+        if not self._setup_completed:
+            cxs = _complete_ext_setup
+            raise RuntimeError(
+                f'{self}: setup has not been completed '
+                f'({cxs.__module__}.{cxs.__qualname__}() '
+                f'should have been called with a suitable '
+                f'value of the `{self._keyword}` keyword '
+                f'argument...)'
+            )
+
+    def _log_request_defects(self) -> None:
+        defects: collections.deque[ExtendedMessage] = (
+            self.req.request_defects
+        )
+        while defects:
+            self._request_defects_logger.warning(defects.popleft())
 
     def _get_request_duration_ms(self) -> float | None:
         if req_ctx := self.req:
@@ -5525,6 +5593,9 @@ class _OpinionatedConfCorrectorImpl:
     that string -- to complete the setup of those *extensions* (see the
     documentation for the `_Extension.complete_setup` method, as well as
     the relevant parts of the example below...).
+
+    `_complete_ext_setup()` raises `KeyError` if the keyword argument
+    name does not match any *extension*.
 
     ***
 
