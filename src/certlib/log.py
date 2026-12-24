@@ -2369,9 +2369,9 @@ class StructuredLogsFormatter(logging.Formatter):
         instead, `'...'` is returned as the object's representation. To
         detect cycles, the default implementation of this method passes
         a set of active objects' [`id`][] values via the
-        `currently_traversed_object_ids` keyword argument. Each object's
-        [`id`][] remains in this set for the duration of the object
-        traversal, and is removed once its traversal finishes.
+        **`currently_traversed_object_ids`** keyword argument. Each
+        object's [`id`][] remains in this set only for the duration
+        of the object traversal.
 
         !!! note
 

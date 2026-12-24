@@ -43,9 +43,9 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
 ### Unofficial
 
 - [**lib**, **docs**] Add yet another subclass of `_WebExtension`:
-  `_ContextVarsSourcedWebExtension` -- to help correctly configure
-  logging (including emitting *access logs*  automatically as well
-  as providing `_WebExtension`-specific *auto-makers*...) for web
+  `_ContextVarsSourcedWebExtension` -- to help configure logging
+  correctly (including emitting *access logs* automatically and
+  providing `_WebExtension`-specific *auto-makers*...) for web
   applications based on libraries/frameworks for which there is
   no dedicated subclass of `_WebExtension`.
   ([\#37](https://github.com/CERT-Polska/certlib-log/issues/37))
@@ -68,21 +68,17 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
   warnings from being properly logged.
   ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
 
-- [**lib**, **docs**] Clarify in `_WebExtension.request_host`'s docstring
-  that this method is supposed to return only the value of the current
-  request's `Host` header (if present), *not* falling back to anything
-  else. Consequently, adjust subclasses' `request_host` implementations
-  where needed. ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
+- [**lib**, **docs**] Clarify in the docstring of `_WebExtension`'s
+  method `request_host` that this method is supposed to return only
+  the value of the current request's `Host` header, if present (*not*
+  falling back to anything other than an empty string or `None`).
+  Consequently, adjust subclasses' `request_host` implementations where
+  needed. ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
 
 - [**lib**, **docs**] Make the `_WebExtension.on_request_start` method
   verify that the extension setup has been *completed* (i.e., that the
   required call to the `_complete_ext_setup` function has been made),
-  raising a `RuntimeError` if it has not.
-  ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
-
-- [**lib**, **docs**] Make the `_complete_ext_setup` function raise a
-  `KeyError` if the name of a keyword argument passed to it does not
-  match any actually instantiated *extension*'s `keyword`.
+  and raise a `RuntimeError` if it has not.
   ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
 
 - [**lib**] `_WebExtension`: rename two attributes of the `self.req`
@@ -94,6 +90,11 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
 - [**lib**] `_WebExtension`'s methods `determine_and_verify_remote_ip`
   and `determine_and_verify_x_forwarded_for`: make the detection of
   request defects slightly more strict by rejecting empty addresses.
+  ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
+
+- [**lib**, **docs**] Make the `_complete_ext_setup` function raise a
+  `KeyError` if the name of a keyword argument passed to it does not
+  match any actually instantiated *extension*'s `keyword`.
   ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
 
 
