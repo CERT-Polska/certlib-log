@@ -16,9 +16,9 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
 
 !!! note
 
-    Subsections titled *Unofficial* refer to *unofficial extras* which
-    are *not* part of the *public API* (so they are not covered by the
-    *Semantic Versioning* compatibility guarantees).
+    Subsections titled _**Unofficial**_ refer to *unofficial extras*
+    which are *not* part of the *public API* (so they are not covered
+    by the *Semantic Versioning* compatibility guarantees).
 
 ***
 
@@ -94,9 +94,10 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
 
 ### Unofficial
 
-- [**lib**] A [FastAPI](https://fastapi.tiangolo.com/)-dedicated concrete
-  subclass of the (`_opinionated_conf_corrector`-related) `_WebExtension`
-  class: `_FastApiWebExtension` (in addition to existing `_FlaskWebExtension`).
+- [**lib**] Add a [FastAPI](https://fastapi.tiangolo.com/)-dedicated
+  concrete subclass of the (`_opinionated_conf_corrector`-related)
+  `_WebExtension` class: `_FastApiWebExtension` (in addition to existing
+  `_FlaskWebExtension`).
   Contributed by [Jan Napieralski](https://github.com/R3VANEK).
 
 
