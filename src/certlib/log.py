@@ -2364,14 +2364,14 @@ class StructuredLogsFormatter(logging.Formatter):
         received via the **`exclude_from_seq_types`** parameter, is
         (typically) converted to a [`list`][].
 
-        If a recursive call encounters an object that is already being
-        traversed (a reference cycle), it is not traversed again;
+        If a recursive call encounters an object that is already
+        being traversed (a reference cycle), it is not traversed again;
         instead, `'...'` is returned as the object's representation. To
         detect cycles, the default implementation of this method passes
-        a set of active [`id`][]s via the `currently_traversed_object_ids`
-        keyword argument. Each object's [`id`][] remains in this set for
-        the duration of the object traversal, and is removed once its
-        traversal finishes.
+        a set of active objects' [`id`][] values via the
+        `currently_traversed_object_ids` keyword argument. Each object's
+        [`id`][] remains in this set for the duration of the object
+        traversal, and is removed once its traversal finishes.
 
         !!! note
 

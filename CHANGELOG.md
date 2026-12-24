@@ -37,8 +37,8 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
   ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
 
 - [**lib**, **docs**, **aux**] A number of minor
-  fixes/updates/cleanups/improvements (including also several *post
-  factum* edits to existing sections of the *Changelog*).
+  fixes/updates/cleanups/improvements (including also several edits to
+  existing sections of the *Changelog*).
 
 ### Unofficial
 
@@ -137,12 +137,12 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
   default value of `StructuredLogsFormatter.prepare_value`'s parameter
   `dataclass_as_dict` to a custom helper; formerly, it was the standard
   library's `dataclasses.asdict` function).
-  Reported ([\#35](https://github.com/CERT-Polska/certlib-log/issues/35))
-  by [Bulek](https://github.com/bulkowy).
+  Reported by [Bulek](https://github.com/bulkowy).
+  ([\#35](https://github.com/CERT-Polska/certlib-log/issues/35))
 
 - [**lib**, **docs**, **aux**] A number of minor
-  fixes/updates/cleanups/improvements (including also several *post
-  factum* edits to existing sections of the *Changelog*).
+  fixes/updates/cleanups/improvements (including also several edits to
+  existing sections of the *Changelog*).
 
 
 ## [1.0.0-rc1] (2026-11-09)
@@ -174,8 +174,7 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
   longer officially supported (an empty mapping should be passed instead,
   which is equivalent to omitting the argument).
 
-- [**lib**, **docs**, **tests**, **aux**] A number of minor
-  tweaks/enhancements.
+- [**lib**, **docs**, **aux**] A number of minor tweaks/enhancements.
 
 ### Security
 
@@ -278,9 +277,9 @@ That's why we included the following warning.
     To upgrade them along with the rest of your *development installation*
     of **`certlib.log`**:
 
-      1. Ensure your **operating system's trusted certificate** store has
-         been upgraded (using relevant mechanisms your system provides)
-         to an unaffected version.
+      1. Ensure your **operating system's trusted certificate store** has
+         been upgraded to an unaffected version (using relevant mechanisms
+         your system provides).
       2. Check out the **`certlib.log` v1.0.0-beta9** (or later) **[source
          code](https://github.com/CERT-Polska/certlib-log.git)**.
       3. Activate your **`certlib.log`**-dedicated *virtual environment*.
