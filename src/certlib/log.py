@@ -1118,6 +1118,7 @@ from __future__ import annotations
 import abc
 import ast
 import collections
+import contextlib
 import contextvars
 import dataclasses
 import datetime as dt
@@ -1142,7 +1143,6 @@ import time
 import traceback
 import types
 import uuid
-import weakref
 from collections.abc import (
     Awaitable,
     Callable,
@@ -2210,9 +2210,9 @@ class StructuredLogsFormatter(logging.Formatter):
           have been created by *auto-makers* belonging to some *other*
           instances of `StructuredLogsFormatter` (i.e., *not* belonging
           to `self`) are *excluded* from consideration, meaning no *output
-          data* items are created from them (for certain low-level details,
-          see the *Related interfaces* notes in the descriptions of the
-          [`make_base_auto_makers`][] and
+          data* items are created from them (for certain lower-level
+          details, see the *Related interfaces* notes in the
+          descriptions of the [`make_base_auto_makers`][] and
           [`make_base_record_attr_to_output_key`][] methods...);
 
         * all existing log record attributes whose names are mapped in
@@ -2327,6 +2327,7 @@ class StructuredLogsFormatter(logging.Formatter):
         vars_types: tuple[type, ...] = (types.SimpleNamespace,),
         last_resort: Callable[[object], OutputValue] = repr,
         currently_traversed_object_ids: MutableSet[int] | None = None,
+        max_nesting_depth: int = 20,
         **kwargs: Any,
     ) -> OutputValue:
         """
@@ -2350,34 +2351,38 @@ class StructuredLogsFormatter(logging.Formatter):
         The default implementation of this method should be sufficient
         in most cases. It converts any *value* (even such one that is
         deeply nested inside sequences/mappings, thanks to recursive
-        calls -- always passing all keyword arguments from the parent
-        call...) to a form that can be serialized with [`json.dumps`][]
-        (and which is, hopefully, short yet still readable, especially
+        calls; generally, passing all keyword arguments from the parent
+        call...) to a form that can be serialized with [`json.dumps`][];
+        which is, hopefully, short yet still readable -- especially
         regarding instances of such types as: [*exceptions*][BaseException],
         [*dataclasses*][], typical [*named tuples*][collections.namedtuple],
         [`enum.Enum`][], [`uuid.UUID`][] as well as the essential types
-        from the [`datetime`][] and [`ipaddress`][] modules). Every value
-        being a mapping is converted to a [`dict`][] -- and each *key*
+        from the [`datetime`][] and [`ipaddress`][] modules. Every value
+        being a mapping is converted to a [`dict`][], and each *key*
         contained in that mapping is transformed by applying to it the
         [`prepare_submapping_key`][] method. On the other hand, a value
         of a sequence type, if that type is *not* included in the tuple
         received via the **`exclude_from_seq_types`** parameter, is
         (typically) converted to a [`list`][].
 
-        If a recursive call encounters an object that is already
-        being traversed (a reference cycle), it is not traversed again;
-        instead, `'...'` is returned as the object's representation. To
-        detect cycles, the default implementation of this method passes
-        a set of active objects' [`id`][] values via the
-        **`currently_traversed_object_ids`** keyword argument. Each
-        object's [`id`][] remains in this set only for the duration
-        of the object traversal.
+        If a recursive call encounters a composite object that is
+        already being traversed (a reference cycle), it is not traversed
+        again; instead, `'...'` is returned as the result of preparing
+        the object. To detect cycles, the default implementation of this
+        method receives a set of active objects' [`id`][] values via the
+        **`currently_traversed_object_ids`** parameter. Each object's
+        [`id`][] remains in this set only for the duration of the object
+        traversal.
+
+        `'...'` is also returned for extremely deeply nested values --
+        specifically: if the level of nesting exceeds what has been
+        received via the **`max_nesting_depth`** parameter.
 
         !!! note
 
-            The mechanism described above causes that a `'...'` string
-            may be produced *instead of* a traversable object (such as a
-            [`dict`][] or [`list`][]) if a reference cycle is detected.
+            The mechanisms described above cause that a `'...'` string
+            may be produced instead of a prepared value -- even if the
+            expected type was not `str`.
 
         ??? tip "Subclass implementation tip"
 
@@ -2478,7 +2483,7 @@ class StructuredLogsFormatter(logging.Formatter):
             if (prepare_nonfinite_float is not None
                   and isinstance(value, float)
                   and not math.isfinite(value)):
-                # Let us be, by default, compliant with JSON specification
+                # Let us, by default, be compliant with JSON specification
                 # (which does not include NaN/Infinity/-Infinity numbers).
                 return prepare_nonfinite_float(value)
 
@@ -2501,10 +2506,17 @@ class StructuredLogsFormatter(logging.Formatter):
                 dataclass_as_dict=dataclass_as_dict,
                 last_resort=last_resort,
                 currently_traversed_object_ids=currently_traversed_object_ids,
+                max_nesting_depth=max_nesting_depth,
             )
 
             if isinstance(value, Mapping):
-                # Any *mapping* => convert it to a *dict*.
+                # Any *mapping*...
+                # => Check if the level of nesting is not too high.
+                if max_nesting_depth <= 0:
+                    return '...'
+                # => Traverse the mapping to recursively prepare
+                #    its items -- generating a new *dict*.
+                kwargs['max_nesting_depth'] = max_nesting_depth - 1
                 prepare_key = self.prepare_submapping_key
                 prepare_value = self.prepare_value
                 return {
@@ -2516,11 +2528,11 @@ class StructuredLogsFormatter(logging.Formatter):
                 # A runtime *type* (*class*) => convert it to a *str*...
                 module = getattr(value, '__module__', '<unknown module>')
                 qualname = getattr(value, '__qualname__', '<unknown type>')
-                full_qualified_type_name = (
-                    qualname if module == 'builtins'
+                fully_qualified_type_name = (
+                    str(qualname) if module == 'builtins'
                     else f'{module}.{qualname}'
                 )
-                return self.prepare_value(full_qualified_type_name, **kwargs)
+                return self.prepare_value(fully_qualified_type_name, **kwargs)
 
             if isinstance(value, BaseException):
                 # An *exception instance* => convert it to a *dict* of the
@@ -2559,9 +2571,16 @@ class StructuredLogsFormatter(logging.Formatter):
                     except TypeError:
                         pass
                     else:
-                        return self.prepare_value(d, **kwargs)
+                        if isinstance(d, Mapping):
+                            return self.prepare_value(d, **kwargs)
 
-                # Some other sequence => convert it to a *list*.
+                # Some other sequence...
+                # => Check if the level of nesting is not too high.
+                if max_nesting_depth <= 0:
+                    return '...'
+                # => Traverse the sequence to recursively prepare
+                #    its items -- generating a new *list*.
+                kwargs['max_nesting_depth'] = max_nesting_depth - 1
                 prepare_value = self.prepare_value
                 return [
                     prepare_value(val, **kwargs)
@@ -2571,10 +2590,14 @@ class StructuredLogsFormatter(logging.Formatter):
             if is_dataclass(value):
                 # A *dataclass instance* (we're sure it's not a type, see the
                 # type-dedicated check earlier...) => convert it to a *dict*.
-                return self.prepare_value(dataclass_as_dict(value), **kwargs)
+                d = dataclass_as_dict(value)
+                if isinstance(d, Mapping):
+                    return self.prepare_value(d, **kwargs)
 
             if isinstance(value, vars_types):
-                return self.prepare_value(vars(value), **kwargs)
+                d = vars(value)
+                if isinstance(d, Mapping):
+                    return self.prepare_value(d, **kwargs)
 
             # Any other object...
             return last_resort(value)
@@ -3280,11 +3303,11 @@ class ExtendedMessage:
           **[`recognized_deferred_value_creator_types`][]** in the
           relevant collections *after* the aforementioned *deferred
           value creation* mechanism has been triggered may leave those
-          callables *never* called/replaced.
+          callables unused.
 
-        A separate concern is the risk of inadvertently mutating some
-        shared data (which, for example, might have been passed as an
-        argument to the `xm(...)` call).
+        A separate concern is the risk of inadvertently mutating *shared
+        data* (for example, passed as an argument to the `xm(...)` call,
+        but also used by some other parts of your program).
 
         To put it briefly, _**you have been warned**_.
 
@@ -3587,7 +3610,7 @@ class ExtendedMessage:
     def __repr__(self) -> str:
         """
         Invoked when [`repr`][] is applied to an `ExtendedMessage`
-        instance (typically, for debug purposes).
+        instance (typically, for debugging purposes).
 
         The default implementation of this method should be sufficient
         in most cases. It invokes the [`iter_argument_reprs`][] method,
@@ -4445,76 +4468,144 @@ def _pretty_timedelta_str(td: dt.timedelta) -> str:
 # Helpers for `_opinionated_conf_corrector`'s *extension* classes
 
 
-class _AutoCvDict(dict[object, contextvars.ContextVar[T]]):
+class _NamedAttributeMixin:
 
-    """
-    An internal helper: customized `dict` subclass (employed by the
-    implementation of the `_ContextBoundProperty` descriptor class
-    -- as a mapping with the owner's instances as keys and *context
-    variables* as values).
-    """
+    # This *mixin class* is an internal building block...
 
-    def __init__(self, *, cv_name_base: str):
-        super().__init__()
-        self._rlock = threading.RLock()
-        self._cv_name_base = cv_name_base
-
-    def __missing__(self, key: object) -> contextvars.ContextVar[T]:
-        with self._rlock:
-            if key in self:
-                # Avoiding *race conditions* (in rare cases).
-                cv = self[key]
-            else:
-                cv_name = f'{self._cv_name_base}.{key!a}'
-                self[key] = cv = contextvars.ContextVar(cv_name)
-        return cv
-
-    def __repr__(self) -> str:
-        with self._rlock:
-            base_name = self._cv_name_base
-            keys_repr = ', '.join(map(repr, self))
-            return f'<{type(self).__qualname__}@{base_name!r}: {keys_repr}>'
-
-
-class _ContextBoundProperty(Generic[T]):
-
-    """
-    A descriptor class that can be used in definitions of classes -- in
-    particular, subclasses of `_Extension`. Such a descriptor provides,
-    separately per owner's instance, a `contextvars.ContextVar`-managed
-    property supporting all attribute operations: get, set and delete --
-    using a *per-instance* and *context-local* value storage. *Note:* if
-    no value is set, any attempt to get the value raises `AttributeError`.
-    On the other hand the delete operation never raises `AttributeError`
-    (i.e., is [idempotent](https://en.wikipedia.org/wiki/Idempotence)).
-
-    *Important:* this tool should only be used in definitions of classes
-    whose instances are *not* supposed to be very numerous throughout
-    the program's execution. The reason is that for every such *owner*
-    instance, a separate `ContextVar` object is created, and (generally)
-    such objects are *not* garbage-collected.
-
-    For information about *context-locality* provided by the `ContextVar`
-    stuff, see the documentation for the Python standard library module
-    [`contextvars`](https://docs.python.org/3/library/contextvars.html).
-    """
-
-    def __init__(self, doc: str | None = None):
+    def __init__(self, doc: str | None = None, **kwargs: Any):
         self.__doc__ = doc
+        super().__init__(**kwargs)
 
     def __set_name__(self, owner_cls: type, name: str) -> None:
         self.__module__ = owner_cls.__module__
         self.__qualname__ = f'{owner_cls.__qualname__}.{name}'
-        self.__name__ = name
-        self._inst_ref_to_cv: _AutoCvDict[tuple[T] | None] = _AutoCvDict(
-            cv_name_base=f'{self.__module__}.{self.__qualname__}'
-        )
+        self.__name__ = self.__qualname__.split('.')[-1]
 
     def __repr__(self) -> str:
         try:
             return f'{self.__module__}.{self.__qualname__}'
         except AttributeError:
             return super().__repr__()
+
+
+class _PerInstanceContextVarProvider(_NamedAttributeMixin, Generic[T]):
+
+    # This *descriptor class* is an internal building block... *Warning*:
+    # its instances should only belong to such *owner* classes of which
+    # there will never be many instances (because a separate `ContextVar`
+    # object will be created for each *owner* instance -- and, generally,
+    # `ContextVar` objects, by their nature, may be unable to be garbage
+    # collected).
+
+    def __init__(self, doc: str | None = None):
+        super().__init__(doc=doc)
+        self._cv_attr_rlock = threading.RLock()
+        self._cv_attr_name = self._generate_unique_cv_attr_name()
+
+    _cv_attr_rlock: Final[threading.RLock]
+    _cv_attr_name: Final[str]
+
+    @classmethod
+    def _generate_unique_cv_attr_name(cls) -> str:
+        with cls._unique_num_gen_rlock:
+            unique_num = next(cls._unique_num_gen)
+            return f'{cls.__module__}.{cls.__qualname__}#{unique_num}'
+
+    _unique_num_gen_rlock: ClassVar = threading.RLock()
+    _unique_num_gen: ClassVar = itertools.count(start=1)
+
+    @overload
+    def __get__(self, inst: None, _: object = None) -> Self:
+        ...
+
+    @overload
+    def __get__(self, inst: object, _: object = None) -> contextvars.ContextVar[T]:
+        ...
+
+    def __get__(self, inst: object | None, _: object = None) -> (
+        contextvars.ContextVar[T] | Self
+    ):
+        if inst is None:
+            # Class attribute access => return the descriptor object itself.
+            return self
+
+        # Instance attribute access => use the descriptor machinery.
+        cv: contextvars.ContextVar[T] | None
+        cv = getattr(inst, self._cv_attr_name, None)  # Fast path attempt.
+        if cv is None:
+            # Executed only on the first lookup via a particular `inst`.
+            with self._cv_attr_rlock:
+                cv = getattr(inst, self._cv_attr_name, None)
+                if cv is None:
+                    cv = contextvars.ContextVar[T](
+                        f'{self.__module__}.{self.__qualname__}.for:{inst!a}'
+                    )
+                    setattr(inst, self._cv_attr_name, cv)
+        assert cv is not None
+        return cv
+
+
+class _ContextBoundProperty(_NamedAttributeMixin, Generic[T]):
+
+    """
+    A descriptor class that can be used in definitions of classes -- in
+    particular, subclasses of `_Extension`. Such a descriptor provides,
+    separately per owner's instance, a `contextvars.ContextVar`-managed
+    property supporting all three attribute operations: *get*, *set* and
+    *delete* -- using a *per-instance* and *context-local*[^1] value
+    storage. *Note:* if no value is present yet, any attempt to *get* it
+    raises `AttributeError`. On the other hand, the *delete* operation
+    never raises `AttributeError` (i.e., is [idempotent](https://en.wikipedia.org/wiki/Idempotence)).
+
+    All three operations are also allowed in contexts *derived* (with
+    `contextvars.copy_context()`/`contextvars.Context.copy()`, whether
+    directly or indirectly) from the context in which a *set* operation
+    has already been performed. *Set* and *delete* have the *overriding*
+    behavior in such cases (that is, they cause the attribute to appear
+    as replaced or removed in the current context, without raising an
+    exception and without replacing or removing any data in ancestor
+    contexts).
+
+    *Important:* this tool should only be used in definitions of classes
+    whose instances are *not* supposed to be very numerous throughout
+    the program's execution. The reason is that for every such *owner*
+    instance, a separate `ContextVar` object is created, and (generally)
+    such objects may be unable to be garbage-collected.
+
+    Minor caveat: the owner class needs to support setting arbitrary
+    instance arguments (that is, its instances need to have mutable
+    `__dict__` -- which is the case for typical Python-level-defined
+    classes anyway).
+
+    [^1]: We are talking about *context-locality* in the sense related
+    to the `contextvars.ContextVar` type. The meaning of the phrase *in
+    the same context* can often be reduced to:
+
+    * *in the same thread* -- for synchronous code;
+
+    * *in the same [task](https://docs.python.org/3/library/asyncio-task.html#asyncio.create_task)*
+      -- for asynchronous code
+
+    (as long as no other *context* is entered by calling
+    `contextvars.Context.run()`...).
+
+    To learn more about the concept of *context*, see the documentation
+    for the Python standard library module [`contextvars`](https://docs.python.org/3/library/contextvars.html).
+    """
+
+    def __init__(self, doc: str | None = None):
+        super().__init__(doc=doc)
+        self._per_instance_cv_provider: (
+            _PerInstanceContextVarProvider[tuple[T] | None]
+        ) = _PerInstanceContextVarProvider()
+
+    def __set_name__(self, owner_cls: type, name: str) -> None:
+        super().__set_name__(
+            owner_cls, name,
+        )
+        self._per_instance_cv_provider.__set_name__(
+            owner_cls, f'{name}._per_instance_cv_provider',
+        )
 
     @overload
     def __get__(self, inst: None, _: object = None) -> Self:
@@ -4529,8 +4620,8 @@ class _ContextBoundProperty(Generic[T]):
             # Class attribute access => return the descriptor object itself.
             return self
 
-        # Instance attribute access => use the descriptor's machinery.
-        cv = self._get_respective_cv(inst)
+        # Instance attribute access => use the descriptor machinery.
+        cv = self._per_instance_cv_provider.__get__(inst)
         stored = cv.get(None)
         if stored is None:
             raise AttributeError(
@@ -4541,18 +4632,12 @@ class _ContextBoundProperty(Generic[T]):
         return attr_value
 
     def __set__(self, inst: object, attr_value: T) -> None:
-        cv = self._get_respective_cv(inst)
+        cv = self._per_instance_cv_provider.__get__(inst)
         cv.set((attr_value,))
 
     def __delete__(self, inst: object) -> None:
-        cv = self._get_respective_cv(inst)
+        cv = self._per_instance_cv_provider.__get__(inst)
         cv.set(None)
-
-    def _get_respective_cv(
-        self,
-        inst: object,
-    ) -> contextvars.ContextVar[tuple[T] | None]:
-        return self._inst_ref_to_cv[weakref.ref(inst)]
 
 
 _SelfT = TypeVar('_SelfT')
@@ -4858,38 +4943,66 @@ class _WebExtension(_Extension):
     @abc.abstractmethod
     def complete_setup(self, positional_arg: Any, /) -> None:
         """
-        See the description of `_Extension.complete_setup()`. When
-        it comes to the implementation of this method in a concrete
-        `_WebExtension` subclass, it should use web-framework-specific
-        facilities to set up each of the following three methods as
-        *callbacks* -- so that they will be automatically called for
-        each HTTP request:
+        See the description of `_Extension.complete_setup()`. When it
+        comes to implementing this method in concrete `_WebExtension`
+        subclasses, it needs to use web-framework-specific facilities
+        to set up each of *the following three methods* as *callbacks*
+        -- so that they will be automatically called *for each HTTP
+        request*:
 
-        * `on_request_start()` -- when the request handling starts,
-          exactly *once* per request.
+        * `on_request()` -- needs to be called when the request handling
+          starts, exactly *once* per request.
 
-        * `on_request_finish()` -- when the request handling is about to
-          finish, so that the response status code is already known; it
-          must only be called *before* `on_request_cleanup()` (see below).
-          Generally, `on_request_finish()` should be set up in a way that
-          will cause it to be called regardless of whether the response
-          indicates a success or an error; however, depending on the
-          specifics of the web framework in use, the call is allowed to
-          be skipped in rare cases of serious internal errors (this is
-          not recommended, but allowed). Unlike the other two callbacks,
-          this one is allowed to be called more than once per request
-          (but only the last call will matter).
+        * `on_response()` -- needs to be called when the response
+          status code is already known. The method must be called
+          *after* the call to `on_request()`, but *before* the call
+          to `on_response_finish()` (otherwise an exception will be
+          raised). Generally, `on_response()` should be set up in a way
+          that will cause it to be called regardless or whether the
+          response indicates a success or an error. However, depending
+          on the specifics of the web framework in use, the call is
+          allowed to be skipped in rare cases of serious internal errors
+          (though it is recommended to avoid that if possible). Unlike
+          the other two methods, this one is allowed to be called more
+          than once per request (but only the last call will matter).
+          It must be called *either* in the same *context*[^1] in which
+          the corresponding call to `on_request()` was made, *or* in a
+          *context* derived (directly or indirectly) from that one with
+          `contextvars.copy_context()`/`contextvars.Context.copy()`;
+          doing otherwise will cause `RuntimeError`;
 
-        * `on_request_cleanup()` -- *must* be set up in a way that will
-          guarantee it is *always* called exactly *once* per request, as
-          a part of the unconditional after-request cleanup, *also* in
-          cases of serious internal errors.
+        * `on_response_finish()` -- must be set up in a way that will
+          guarantee it will always be called exactly *once* per request,
+          during the finalization of request handling, at (or near) the
+          moment when the response has been (or should have been) sent
+          -- unconditionally, *also* in cases of serious internal errors.
+          The method needs to be called in exactly the same *context*[^1]
+          in which the corresponding call to `on_request()` was made;
+          doing otherwise will cause `RuntimeError`.
+
+        [^1]: We are talking about *context* in the sense related to
+        the `contextvars.Context` type. The meaning of the phrase *in
+        the same context* can often be reduced to:
+
+        * *in the same thread* -- for synchronous code;
+
+        * *in the same [task](https://docs.python.org/3/library/asyncio-task.html#asyncio.create_task)*
+          -- for asynchronous code
+
+        (as long as no other *context* is entered by calling
+        `contextvars.Context.run()`...).
+
+        To learn more about the concept of *context*, see the
+        documentation for the Python standard library module
+        [`contextvars`](https://docs.python.org/3/library/contextvars.html).
+
+        ***
 
         In the case of instances of concrete `_WebExtension` subclasses,
         the *setup completion* (the call to the `_complete_ext_setup()`
         function with a suitable keyword argument) is mandatory. Failing
-        to do so causes that the `on_request_start()` method will always
-        raise a `RuntimeError`.
+        to do so causes that the `on_request()` method will always raise
+        a `RuntimeError`.
         """
         raise NotImplementedError
 
@@ -4904,141 +5017,147 @@ class _WebExtension(_Extension):
           HTTP request, making that data available to the *extension*'s
           instance methods (especially those implementing *auto-makers*);
 
-        * is created by the `on_request_start()` method, and populated
-          by it with certain attributes -- in particular, the `start_arg`
+        * is created by the `on_request()` method, and populated by it
+          with certain attributes -- in particular, the `request_info`
           one, to which the argument received by that method is assigned
           (supposed to be a web-framework-specific representation of any
           necessary information regarding the current request);
 
-        * is deleted by the `on_request_cleanup()` method.
+        * is deleted by the `on_response_finish()` method.
         """
     )
 
-    def on_request_start(self, req_start_arg: Any = None) -> None:
+    def on_request(self, request_info: Any = None) -> None:
         """
-        Intended to be always called once -- near the start of
-        request handling.
+        To be always called once per request -- near the start of request
+        handling.
 
-        The argument (`req_start_arg`) is supposed to be a
-        web-framework-specific representation of any necessary
-        information -- especially about the HTTP *request*. It
-        is assigned to the `start_arg` attribute of the `self.req`
-        object (which is an *instance-local* and *context-local*
-        namespace, created by this method, dedicated for this
-        particular request).
+        The argument (`request_info`) should be a web-framework-specific
+        representation of any necessary information -- especially about
+        the *HTTP request*. This method assigns it to the `request_info`
+        attribute of the `self.req` object (which is an *instance-local*
+        and *context-local* namespace, created by this method, dedicated
+        for this particular request).
         """
         self._verify_setup_completed()
         self.req = req_ctx = types.SimpleNamespace(
-            start_arg=req_start_arg,
-            start_time=time.perf_counter(),
+            request_info=request_info,
+            request_start_time=time.perf_counter(),
             request_defects=collections.deque(),
             response_status=None,
         )
         req_ctx.__verified_remote_ip = self.determine_and_verify_remote_ip()
         req_ctx.__verified_x_forwarded_for = self.determine_and_verify_x_forwarded_for()
+        req_ctx._context_checker = self._make_context_checker()
 
-    def on_request_finish(self, req_finish_arg: Any = None) -> None:
+    def on_response(self, response_info: Any = None) -> None:
         """
-        Intended to be called near the end of request handling
-        -- when the response status code is already known (but
-        always *before* the call to `on_request_cleanup()`!).
+        To be called when the response status code is already known (but
+        always *before* the call to `on_response_finish()`!).
 
-        The argument (`req_finish_arg`) is supposed to be a
-        web-framework-specific representation of any necessary
-        information -- especially about the HTTP *response*. It
-        is passed to the `determine_response_status()` method to
-        obtain the response status code, which is then assigned
-        to the `response_status` attribute of the `self.req`
+        The argument (`response_info`) should be a web-framework-specific
+        representation of any necessary information -- especially about
+        the *HTTP response*. This method passes it as the sole positional
+        argument to the `determine_response_status()` method -- to get
+        the response status code (being an `int` number), which is then
+        assigned to the `response_status` attribute of the `self.req`
         namespace object.
         """
-        self.req.response_status = self.determine_response_status(req_finish_arg)
+        self.req._context_checker.verify_same_or_derived_context()
+        self.req.response_status = self.determine_response_status(response_info)
 
-    def on_request_cleanup(self) -> None:
+    def on_response_finish(self) -> None:
         """
-        Intended to be called always once -- as part of the
-        unconditional after-request cleanup, *also* in cases
-        of serious internal errors.
+        To be always called once per request -- during the finalization
+        of request handling, at (or near) the moment when the response
+        has been (or should have been) sent, *also* in cases of serious
+        internal errors.
 
-        In particular, it measures the duration of request
-        handling and emits an *access log* entry recording
-        the request (including also the response status code).
-
-        Finally, it deletes the `self.req` namespace object.
+        This method, in particular, measures the duration of request
+        handling and emits an *access log* entry recording the request
+        (including also the response status code). Finally, it deletes
+        the `self.req` namespace object.
         """
+        acc_logged = False
+        del_req = False
         try:
+            checker = self.req._context_checker
+            checker.verify_same_or_derived_context()
+            del_req = True
+            checker.verify_exact_same_context(close=True)
+
             request_duration_ms = self._get_request_duration_ms()
             response_status = self.req.response_status
             if response_status is not None:
                 self._access_logger.info(xm(
-                    response_status=response_status,
                     request_duration_ms=request_duration_ms,
+                    response_status=response_status,
                 ))
             else:
                 self._access_logger.warning(xm(
                     'Undetermined `response_status`! (assuming 500)',
-                    response_status=500,
                     request_duration_ms=request_duration_ms,
+                    response_status=500,
                     exc_info=True,
                 ))
+            acc_logged = True
             self._log_request_defects()
         except:
             self._logger.error(xm(
-                'Exception occurred while executing {!a}! (access '
-                'log entry may or may not have been emitted!)',
-                self.on_request_cleanup,
+                'Exception occurred while executing {!a}! '
+                '(access log entry {} been emitted; '
+                '`self.req` namespace {} be deleted)',
+                self.on_response_finish,
+                'has' if acc_logged else 'might have *not*'
+                'will' if del_req else 'will *not*',
                 exc_info=True,
             ))
             raise
         finally:
-            del self.req
+            if del_req:
+                del self.req
 
     @_ctx_cached('req', fallback_result=None)
     def determine_and_verify_remote_ip(self) -> str | None:
         # (See the docstring of the `remote_ip` *auto-maker*)
-        remote_direct_ip = self.remote_direct_ip()
-        if not remote_direct_ip:
+        ip = self.remote_direct_ip()
+        if ip is None:
             self.req.request_defects.append(xm(
-                'No remote IP?! (`remote_direct_ip()` returned {!a})',
-                remote_direct_ip,
+                'No IP address from `remote_direct_ip()`'
             ))
             return None
 
-        trusted_proxies = (
-            os.environ
-            .get(self.TRUSTED_PROXIES_ENV_VAR, '')
-            .split(self.TRUSTED_PROXIES_SEPARATOR)
-        )
-        if (remote_direct_ip in trusted_proxies
-            and (x_forwarded_for := self.determine_and_verify_x_forwarded_for())
+        try:
+            ip_obj = self._parse_ip_address(ip)
+        except ipaddress.AddressValueError as exc:
+            self.req.request_defects.append(xm(
+                'Invalid IP address from `remote_direct_ip()` '
+                '(got: {!a}; error: {!a})', ip, str(exc),
+            ))
+            return None
+
+        if ip_obj in self._trusted_proxies and (
+            x_forwarded_for := self.determine_and_verify_x_forwarded_for()
         ):
-            assert x_forwarded_for is not None
             return x_forwarded_for
 
-        return remote_direct_ip
+        return ip_obj.compressed
 
     @_ctx_cached('req', fallback_result=None)
     def determine_and_verify_x_forwarded_for(self) -> str | None:
         # (See the docstring of the `remote_x_forwarded_for` *auto-maker*)
         if addresses := self.determine_all_x_forwarded_for():
             if len(addresses) == 1:
-                # Basic sanity checks (not a full validation).
-                addr = addresses[0]
-                if addr:
-                    illegal_chars = set(addr) - self._IP_CHARS
-                    if not illegal_chars:
-                        return addr.lower()  # (might be IPv6...)
-
+                ip = addresses[0]
+                try:
+                    ip_obj = self._parse_ip_address(ip)
+                except ipaddress.AddressValueError as exc:
                     self.req.request_defects.append(xm(
-                        '`X-Forwarded-For` contains character(s) '
-                        'that can never be part of an IP address: {}',
-                        lambda: ', '.join(map(ascii, sorted(illegal_chars)))
+                        'Invalid IP address from `X-Forwarded-For` '
+                        '(found: {!a}; error: {!a})', ip, str(exc),
                     ))
                 else:
-                    self.req.request_defects.append(xm(
-                        'It looks as if `X-Forwarded-For` was '
-                        'present, but with an empty value ({!a})',
-                        addr,
-                    ))
+                    return ip_obj.compressed
             else:
                 self.req.request_defects.append(xm(
                     '`X-Forwarded-For` contains more '
@@ -5055,7 +5174,7 @@ class _WebExtension(_Extension):
         raise NotImplementedError
 
     @abc.abstractmethod
-    def determine_response_status(self, req_finish_arg: Any, /) -> int | None:
+    def determine_response_status(self, response_info: Any, /) -> int | None:
         """An integer being the HTTP response's status code (if available)."""
         raise NotImplementedError
 
@@ -5136,6 +5255,44 @@ class _WebExtension(_Extension):
 
     _IP_CHARS: Final[Set[str]] = frozenset('.:' + string.hexdigits)
 
+    class _ContextChecker:
+        def __init__(self, sentinel_cv: contextvars.ContextVar[object]) -> None:
+            self._sentinel = object()
+            self._sentinel_cv = sentinel_cv
+            self._reset_token: contextvars.Token[object] | None = (
+                self._sentinel_cv.set(self._sentinel)
+            )
+        def verify_same_or_derived_context(self) -> None:
+            if self._reset_token is None:
+                raise RuntimeError(f'{self!a} has already been closed')
+            if self._sentinel_cv.get(None) is not self._sentinel:
+                raise RuntimeError(
+                    'neither the same context nor even a derived one'
+                )
+        def verify_exact_same_context(self, close: bool = False) -> None:
+            reset_token = self._reset_token
+            if reset_token is None:
+                raise RuntimeError(f'{self!a} has already been closed')
+            try:
+                self._reset_token = None
+                try:
+                    self._sentinel_cv.reset(reset_token)
+                except ValueError as exc:
+                    if not close:
+                        self._reset_token = reset_token
+                    raise RuntimeError('not the same context') from exc
+                else:
+                    if not close:
+                        self._reset_token = (
+                            self._sentinel_cv.set(self._sentinel)
+                        )
+            finally:
+                if self._reset_token is None:
+                    del self._sentinel_cv, self._sentinel
+        def close(self) -> None:
+            self._reset_token = None
+            del self._sentinel_cv, self._sentinel
+
     _access_logger: ClassVar[logging.Logger]
     _request_defects_logger: ClassVar[logging.Logger]
 
@@ -5155,22 +5312,53 @@ class _WebExtension(_Extension):
                 f'{self}: setup has not been completed '
                 f'({cxs.__module__}.{cxs.__qualname__}() '
                 f'should have been called with a suitable '
-                f'value of the `{self._keyword}` keyword '
-                f'argument...)'
+                f'`{self._keyword}` keyword argument...)'
             )
 
+    _context_checker_sentinel_cv = _PerInstanceContextVarProvider[object]()
+
+    def _make_context_checker(self) -> _ContextChecker:
+        return self._ContextChecker(
+            sentinel_cv=self._context_checker_sentinel_cv
+        )
+
+    def _get_request_duration_ms(self) -> float | None:
+        if req_ctx := self.req:
+            duration: float = time.perf_counter() - req_ctx.request_start_time
+            return round(1000 * duration, 3)
+        return None
+
     def _log_request_defects(self) -> None:
-        defects: collections.deque[ExtendedMessage] = (
+        defects: collections.deque[ExtendedMessage | str] = (
             self.req.request_defects
         )
         while defects:
             self._request_defects_logger.warning(defects.popleft())
 
-    def _get_request_duration_ms(self) -> float | None:
-        if req_ctx := self.req:
-            duration: float = time.perf_counter() - req_ctx.start_time
-            return round(1000 * duration, 3)
-        return None
+    @functools.cached_property
+    def _trusted_proxies(self) -> frozenset[
+        ipaddress.IPv6Address | ipaddress.IPv4Address
+    ]:
+        from_env_var = [
+            ip for ip in (
+                os.environ
+                .get(self.TRUSTED_PROXIES_ENV_VAR, '')
+                .split(self.TRUSTED_PROXIES_SEPARATOR)
+            )
+            if ip.strip()
+        ]
+        return frozenset(map(self._parse_ip_address, from_env_var))
+
+    @staticmethod
+    def _parse_ip_address(ip: str) -> (
+        ipaddress.IPv6Address | ipaddress.IPv4Address
+    ):
+        # Slightly faster for IPv6 than `ipaddress.ip_address()` -- which
+        # internally raises and catches an `ipaddress.AddressValueError`.
+        return (
+            ipaddress.IPv6Address(ip) if ':' in ip
+            else ipaddress.IPv4Address(ip)
+        )
 
 
 #
@@ -5323,27 +5511,27 @@ class _FlaskWebExtension(_WebExtension):
         flask_app: Flask = positional_arg
 
         @flask_app.before_request      # type: ignore[untyped-decorator]
-        def on_request_start_wrapper() -> None:
+        def on_request_wrapper() -> None:
             if has_request_context():
-                self.on_request_start(req_start_arg=request)
+                self.on_request(request_info=request)
 
         @flask_app.after_request       # type: ignore[untyped-decorator]
-        def on_request_finish_wrapper(response: T) -> T:
-            self.on_request_finish(req_finish_arg=response)
+        def on_response_wrapper(response: T) -> T:
+            self.on_response(response_info=response)
             return response
 
         @flask_app.teardown_request    # type: ignore[untyped-decorator]
-        def on_request_cleanup_wrapper(_exc: BaseException | None) -> None:
-            self.on_request_cleanup()
+        def on_response_finish_wrapper(_exc: BaseException | None) -> None:
+            self.on_response_finish()
 
     @_ctx_cached('req', fallback_result=None)
     def determine_all_x_forwarded_for(self) -> list[str]:
-        request = self.req.start_arg
+        request = self.req.request_info
         all_xff_values: list[str] = request.headers.getlist('X-Forwarded-For')
         return all_xff_values
 
-    def determine_response_status(self, req_finish_arg: Any, /) -> int:
-        response = req_finish_arg
+    def determine_response_status(self, response_info: Any, /) -> int:
+        response = response_info
         response_status: int = response.status_code
         return response_status
 
@@ -5353,42 +5541,42 @@ class _FlaskWebExtension(_WebExtension):
     @_auto_maker
     @_ctx_cached('req', fallback_result=None)
     def remote_direct_ip(self) -> str | None:
-        request = self.req.start_arg
+        request = self.req.request_info
         remote_direct_ip: str | None = request.remote_addr
         return remote_direct_ip
 
     @_auto_maker
     @_ctx_cached('req', fallback_result=None)
     def request_host(self) -> str:
-        request = self.req.start_arg
+        request = self.req.request_info
         request_host: str = request.host
         return request_host
 
     @_auto_maker
     @_ctx_cached('req', fallback_result=None)
     def request_method(self) -> str:
-        request = self.req.start_arg
+        request = self.req.request_info
         request_method: str = request.method
         return request_method
 
     @_auto_maker
     @_ctx_cached('req', fallback_result=None)
     def request_path(self) -> str:
-        request = self.req.start_arg
+        request = self.req.request_info
         request_path: str = request.path
         return request_path
 
     @_auto_maker
     @_ctx_cached('req', fallback_result=None)
     def query_string(self) -> str:
-        request = self.req.start_arg
+        request = self.req.request_info
         query_string: str = request.query_string.decode('utf-8', 'replace')
         return query_string
 
     @_auto_maker
     @_ctx_cached('req', fallback_result=None)
     def user_agent(self) -> str | None:
-        request = self.req.start_arg
+        request = self.req.request_info
         user_agent: Any | None = request.user_agent
         if user_agent is None:
             return None
@@ -5397,7 +5585,7 @@ class _FlaskWebExtension(_WebExtension):
     @_auto_maker
     @_ctx_cached('req', fallback_result=None)
     def request_id(self) -> str | None:
-        request = self.req.start_arg
+        request = self.req.request_info
         request_id: str | None = request.headers.get(self.REQUEST_ID_HEADER)
         return request_id
 
@@ -5426,27 +5614,27 @@ class _FastApiWebExtension(_WebExtension):
             request: Request,
             call_next: Callable[[Request], Awaitable[Response]],
         ) -> Response:
-            self.on_request_start(req_start_arg=request)
+            self.on_request(request_info=request)
             try:
                 response: Response = await call_next(request)
             except HTTPException as exc:
                 if hasattr(exc, 'status_code'):
-                    self.on_request_finish(req_finish_arg=exc)
+                    self.on_response(response_info=exc)
                 raise
             else:
-                self.on_request_finish(req_finish_arg=response)
+                self.on_response(response_info=response)
                 return response
             finally:
-                self.on_request_cleanup()
+                self.on_response_finish()
 
     @_ctx_cached('req', fallback_result=None)
     def determine_all_x_forwarded_for(self) -> list[str]:
-        request = self.req.start_arg
+        request = self.req.request_info
         all_xff_values: list[str] = request.headers.getlist('X-Forwarded-For')
         return all_xff_values
 
-    def determine_response_status(self, req_finish_arg: Any, /) -> int:
-        response = req_finish_arg
+    def determine_response_status(self, response_info: Any, /) -> int:
+        response = response_info
         response_status: int = response.status_code
         return response_status
 
@@ -5456,7 +5644,7 @@ class _FastApiWebExtension(_WebExtension):
     @_auto_maker
     @_ctx_cached('req', fallback_result=None)
     def remote_direct_ip(self) -> str | None:
-        request = self.req.start_arg
+        request = self.req.request_info
         client = request.client
         remote_direct_ip: str | None = (
             client.host if client is not None
@@ -5467,42 +5655,42 @@ class _FastApiWebExtension(_WebExtension):
     @_auto_maker
     @_ctx_cached('req', fallback_result=None)
     def request_host(self) -> str | None:
-        request = self.req.start_arg
+        request = self.req.request_info
         request_host: str | None = request.headers.get('host')
         return request_host
 
     @_auto_maker
     @_ctx_cached('req', fallback_result=None)
     def request_method(self) -> str:
-        request = self.req.start_arg
+        request = self.req.request_info
         request_method: str = request.method
         return request_method
 
     @_auto_maker
     @_ctx_cached('req', fallback_result=None)
     def request_path(self) -> str:
-        request = self.req.start_arg
+        request = self.req.request_info
         request_path: str = request.url.path
         return request_path
 
     @_auto_maker
     @_ctx_cached('req', fallback_result=None)
     def query_string(self) -> str:
-        request = self.req.start_arg
+        request = self.req.request_info
         query_string: str = request.url.query
         return query_string
 
     @_auto_maker
     @_ctx_cached('req', fallback_result=None)
     def user_agent(self) -> str | None:
-        request = self.req.start_arg
+        request = self.req.request_info
         user_agent: str | None = request.headers.get('user-agent')
         return user_agent
 
     @_auto_maker
     @_ctx_cached('req', fallback_result=None)
     def request_id(self) -> str | None:
-        request = self.req.start_arg
+        request = self.req.request_info
         request_id: str | None = request.headers.get(self.REQUEST_ID_HEADER)
         return request_id
 
@@ -5526,17 +5714,17 @@ class _ContextVarsSourcedWebExtension(_WebExtension):
     Basically, you *configure* this extension by passing a suitably
     structured dict to `_complete_ext_setup()` (see the description
     of `_Extension.complete_setup()`). The dict in question needs to
-    contain two items:
+    contain the following two items:
 
-    * `register_request_callbacks` -- a function (or other callable object)
-      that accepts exactly three keyword arguments: `on_request_start`,
-      `on_request_finish` and `on_request_cleanup`. Each of them is the
-      respective method of the `_ContextVarsSourcedWebExtension` instance
-      the setup of which is currently being completed. The function should
-      do whatever is required by your web application to ensure that each
-      of these three methods will be called for each HTTP request in the
-      manner and at the moments described in the docs of these methods, as
-      provided by this class.
+    * `register_request_callbacks` -- a function (or some other callable
+      object) that takes exactly three keyword parameters: `on_request`,
+      `on_response` and `on_response_finish`. Each of them will be bound
+      to the same-named method of the `_ContextVarsSourcedWebExtension`
+      instance the setup of which is currently being completed. The
+      function should do whatever is required by your web application
+      to ensure that each of these three methods will be called *for
+      each HTTP request* in the manner and at the moments described in
+      the docs of these methods, as provided by this class.
 
     * `context_vars` -- a dict that maps the following keys to *context
       variables* (`contextvars.ContextVar` instances, each supposed to
@@ -5553,48 +5741,56 @@ class _ContextVarsSourcedWebExtension(_WebExtension):
         * `user_agent` -- see `_WebExtension.user_agent()`,
         * `request_id`  -- see `_WebExtension.request_id()`.
 
-    You *must* ensure, for *each* HTTP request, that your code:
+    You *must* ensure, for *each* HTTP request, that your code will
+    populate all those context variables with suitable (request-based)
+    values -- *before* calling `on_request()`.
 
-    * will populate all those context variables with suitable
-      (request-data-based) values -- *before* the call to
-      `on_request_start()`.
-
-    * will reset (or populate with `None`) all those context
-      variables -- *after* the call to `on_request_cleanup()`.
+    As a measure of defensive programming (just to avoid certain kinds
+    of nasty bugs), it is also *strongly recommended* to ensure that
+    the context variables will not stay populated longer than needed.
+    One way is to reset (or just set to `None`) each of them once the
+    execution of `on_response_finish()` is finished (regardless of
+    whether an exception occurred or not). Another possibility is to
+    first create a new context (e.g., with `contextvars.copy_context()`)
+    and enter it by calling its `run()` method, and only within that
+    call (as part of the execution of the callable passed to `run()`)
+    do all the work, that is: populate the context variables, and call
+    the `on_request()`, `on_response()` and `on_response_finish()`, as
+    appropriate.
 
     ***
 
-    Here is an example of a silly web application that employs this
-    class... The implementation is based on the standard library's
-    `http.server` tools (not very convenient and not recommended for
-    production, but still able to integrate with our logging stuff).
+    Here is an example of a silly WSGI application and *not-so-silly
+    WSGI middleware* that employs this class to configure structured
+    logging with all `_WebExtension`-specific goodies (in particular,
+    automatic *access logs*, and enriching log entries with relevant
+    request data):
 
     ```python
     import contextlib
     import contextvars
+    import functools
     import logging
     import logging.config
-    import wsgiref.simple_server as wsgi_srv
 
     import certlib.log
     from certlib.log import xm
 
 
-    class SillyApp:
-        def __call__(self, env, start_response):
-            response_ct = ("Content-Type", "text/plain")
-            method = env.get("REQUEST_METHOD")
-            if method == "GET":
-                logging.info(xm('Getting {!a}', env.get("PATH_INFO", "/")))
-                start_response_args = "200 OK", [response_ct]
-                content = b"Hello, World!"
-            elif method == "SILLY_ERROR":
-                raise ValueError("silly error triggered")
-            else:
-                start_response_args = "403 Forbidden", [response_ct]
-                content = b"None shall pass!"
-            start_response(*start_response_args)
-            return [content]
+    def silly_app(env, start_response):
+        response_ct = ("Content-Type", "text/plain")
+        method = env.get("REQUEST_METHOD")
+        if method == "GET":
+            logging.info(xm("Getting {!a}", env.get("PATH_INFO", "/")))
+            start_response_args = "200 OK", [response_ct]
+            content = b"Hello, World!"
+        elif method == "SILLY_ERROR":
+            raise ValueError("silly error triggered")
+        else:
+            start_response_args = "403 Forbidden", [response_ct]
+            content = b"None shall pass!"
+        start_response(*start_response_args)
+        return [content]
 
 
     class LoggingWSGIMiddleware:
@@ -5612,11 +5808,9 @@ class _ContextVarsSourcedWebExtension(_WebExtension):
             )
         }
         _REQUEST_ID_HEADER_KEY = "HTTP_" + (
-            certlib.log._WebExtension.REQUEST_ID_HEADER
-            .replace("-","_")
-            .upper()
+            certlib.log._WebExtension.REQUEST_ID_HEADER.replace("-","_").upper()
         )
-        _response_status = contextvars.ContextVar("_response_status")
+        _response_status_cv = contextvars.ContextVar("response_status")
 
         def __init__(self, wsgi_app):
             self._wsgi_app = wsgi_app
@@ -5635,7 +5829,7 @@ class _ContextVarsSourcedWebExtension(_WebExtension):
                         "()": "certlib.log.StructuredLogsFormatter",
                         "defaults": {
                             "system": "MyOwn",
-                            "component": "SillyApp",
+                            "component": "silly",
                             "component_type": "web",
                         },
                         "conf_corrector": "certlib.log._opinionated_conf_corrector",
@@ -5664,11 +5858,11 @@ class _ContextVarsSourcedWebExtension(_WebExtension):
             }
 
         def _register_request_callbacks(
-            self, *, on_request_start, on_request_finish, on_request_cleanup,
+            self, *, on_request, on_response, on_response_finish,
         ):
-            self._on_request_start = on_request_start
-            self._on_request_finish = on_request_finish
-            self._on_request_cleanup = on_request_cleanup
+            self._on_request = on_request
+            self._on_response = on_response
+            self._on_response_finish = on_response_finish
 
         def __call__(self, env, start_response):
             wrapper = self._wrap_start_response(start_response)
@@ -5676,11 +5870,12 @@ class _ContextVarsSourcedWebExtension(_WebExtension):
                 yield from self._wsgi_app(env, wrapper)
 
         def _wrap_start_response(self, start_response):
-            response_status = self._response_status
+            response_status_cv = self._response_status_cv
+            @functools.wraps(start_response)
             def wrapper(status, response_headers, exc_info=None):
                 try:
                     response_status_parsed = int(status.split()[0])
-                    response_status.set(response_status_parsed)
+                    response_status_cv.set(response_status_parsed)
                     return start_response(status, response_headers, exc_info)
                 finally:
                     del exc_info
@@ -5689,14 +5884,14 @@ class _ContextVarsSourcedWebExtension(_WebExtension):
         @contextlib.contextmanager
         def _logging_context(self, env):
             with self._context_vars_populated(env):
-                self._on_request_start()
+                self._on_request()
                 try:
                     try:
                         yield
                     finally:
-                        self._on_request_finish(self._response_status.get())
+                        self._on_response(self._response_status_cv.get())
                 finally:
-                    self._on_request_cleanup()
+                    self._on_response_finish()
 
         @contextlib.contextmanager
         def _context_vars_populated(self, env):
@@ -5715,38 +5910,37 @@ class _ContextVarsSourcedWebExtension(_WebExtension):
                     (cvars["query_string"], env.get("QUERY_STRING")),
                     (cvars["user_agent"], env.get("HTTP_USER_AGENT")),
                     (cvars["request_id"], env.get(self._REQUEST_ID_HEADER_KEY)),
-                    (self._response_status, None),
+                    (self._response_status_cv, None),
                 ]:
                     reset_token = cv.set(value)
                     exit_stack.callback(cv.reset, reset_token)
                 yield
 
 
+    # Everything below is added just to provide a simple *WSGI server*
+    # -- for demonstration purposes only -- which, nevertheless, logs
+    # its errors and low-level information in a proper way (rather than
+    # cluttering the standard error output with unstructured messages).
+
+    import wsgiref.simple_server as wsgi_srv
+
     @contextlib.contextmanager
     def dev_server(wsgi_app):
         srv_logger = logging.getLogger(f"{__name__}.dev_server")
 
         class WSGIServerWithSimpleLogging(wsgi_srv.WSGIServer):
+            def serve_forever(self, *args, **kwargs) -> None:
+                srv_logger.info(xm(
+                    "Serving... (host: {!a}, port: {!a})",
+                    *self.server_address[:2],
+                ))
+                super().serve_forever(*args, **kwargs)
             def handle_error(self, request, client_address):
                 srv_logger.error(xm(
                     "WSGI server exception during "
                     "processing request from {!a}",
                     client_address, exc_info=True,
                 ))
-
-        class WSGIRequestHandlerWithSimpleLogging(wsgi_srv.WSGIRequestHandler):
-            def log_error(self, format, *args):
-                srv_logger.error(xm(
-                    "WSGI request handler error: {!a}",
-                    lambda: format % args, exc_info=True,
-                ))
-            def log_message(self, format, *args):
-                srv_logger.debug(xm(
-                    "WSGI request handler message: {!a}",
-                    lambda: format % args,
-                ))
-            def get_stderr(self):
-                return WSGIErrorLoggingStream()
 
         class WSGIErrorLoggingStream:
             def __init__(self):
@@ -5763,6 +5957,21 @@ class _ContextVarsSourcedWebExtension(_WebExtension):
                         "WSGI error(s): {!a}",
                         lambda: "".join(ch),
                     ))
+        _wsgi_stderr = WSGIErrorLoggingStream()
+
+        class WSGIRequestHandlerWithSimpleLogging(wsgi_srv.WSGIRequestHandler):
+            def log_error(self, format, *args):
+                srv_logger.error(xm(
+                    "WSGI request handler error: {!a}",
+                    lambda: format % args, exc_info=True,
+                ))
+            def log_message(self, format, *args):
+                srv_logger.debug(xm(
+                    "WSGI request handler message: {!a}",
+                    lambda: format % args,
+                ))
+            def get_stderr(self):
+                return _wsgi_stderr
 
         with wsgi_srv.make_server(
             host="127.0.0.1", port=0, app=wsgi_app,
@@ -5772,7 +5981,6 @@ class _ContextVarsSourcedWebExtension(_WebExtension):
             yield srv
 
     if __name__ == "__main__":
-        silly_app = SillyApp()
         silly_app_with_logging = LoggingWSGIMiddleware(silly_app)
         with dev_server(silly_app_with_logging) as srv:
             srv.serve_forever()
@@ -5782,9 +5990,9 @@ class _ContextVarsSourcedWebExtension(_WebExtension):
     class CallbacksRegistrationFunc(Protocol):
         def __call__(
             self, *,
-            on_request_start: Callable[..., None],
-            on_request_finish: Callable[..., None],
-            on_request_cleanup: Callable[[], None],
+            on_request: Callable[..., None],
+            on_response: Callable[..., None],
+            on_response_finish: Callable[[], None],
         ) -> Any: ...
 
     class SourceContextVars(TypedDict):
@@ -5809,58 +6017,60 @@ class _ContextVarsSourcedWebExtension(_WebExtension):
     # Hooks
 
     def complete_setup(self, extension_setup: ExtensionSetup, /) -> None:
-        register_request_callbacks = extension_setup['register_request_callbacks']
-        register_request_callbacks(
-            on_request_start=self.on_request_start,
-            on_request_finish=self.on_request_finish,
-            on_request_cleanup=self.on_request_cleanup,
+        extension_setup['register_request_callbacks'](
+            on_request=self.on_request,
+            on_response=self.on_response,
+            on_response_finish=self.on_response_finish,
         )
         self._register_context_vars(extension_setup['context_vars'])
 
-    def on_request_start(self, req_start_arg: Any = None) -> None:
+    def on_request(self, request_info: Any = None) -> None:
         """
-        The `register_request_callbacks()` function provided by your code
-        via the call to `_complete_ext_setup()` *needs to* ensure this
-        method will always be called near the start of request handling.
-        The argument (`req_start_arg`) can be omitted (because, in the
-        case of this class, its value is typically irrelevant).
+        The `register_request_callbacks()` function provided by your
+        code via the call to `_complete_ext_setup()` *needs to* ensure
+        that `on_request()` will *always* be called near the start of
+        HTTP request handling. The argument (`request_info`) can be
+        omitted (because its value, in the case of this class, is
+        typically irrelevant).
 
         *Before* each such call, the context variables you specified via
         the `extension_setup` dict's `context_vars` item must already be
         set to appropriate (request-specific) values.
         """
-        super().on_request_start(req_start_arg)
+        super().on_request(request_info)
 
-    def on_request_finish(self, req_finish_arg: int | None = None) -> None:
+    def on_response(self, response_info: int | None = None) -> None:
         """
-        The `register_request_callbacks()` function provided by your code
-        via the call to `_complete_ext_setup()` *needs to* ensure this
-        method will always be called near the end of request handling --
-        when the response status code is already known, but *before* the
-        call to `on_request_cleanup()`. However, it is permitted, though
-        not recommended, to refrain from calling this method in rare
+        The `register_request_callbacks()` function provided by your
+        code via the call to `_complete_ext_setup()` *needs to* ensure
+        that `on_response()` will always be called when the status code
+        of the HTTP response is already known, but *before* the call to
+        `on_response_finish()`. However, it is permitted (even though
+        not recommended) to refrain from calling `on_response()` in rare
         cases of serious internal errors.
 
-        **Important**: in the case of this class, the argument passed to
-        this method (`req_finish_arg`) is *required* to be an `int` that
+        *Important:* in the case of this class, the argument passed to
+        this method (`response_info`) is *required* to be an `int` that
         represents the HTTP response status (or `None` as a last-resort
-        fallback value; the latter is allowed but not recommended).
+        fallback value).
 
-        *Note*: Unlike `on_request_start()` and `on_request_cleanup()`,
-        this method is allowed to be called more than once per request
-        (but only the last call will matter).
+        *Note:* unlike `on_request()` and `on_response_finish()`, this
+        method is allowed to be called more than once per request (but
+        only the last call will matter).
         """
-        response_status: int | None = req_finish_arg
-        super().on_request_finish(response_status)
+        response_status: int | None = response_info
+        super().on_response(response_status)
 
-    def on_request_cleanup(self) -> None:
+    def on_response_finish(self) -> None:
         """
-        The `register_request_callbacks()` function provided by your code
-        via the call to `_complete_ext_setup()` *needs to* ensure this
-        method will *always* be called during the after-request cleanup
-        -- unconditionally, *also* in cases of serious internal errors.
+        The `register_request_callbacks()` function provided by your
+        code via the call to `_complete_ext_setup()` *needs to* ensure
+        that `on_response_finish()` will *always* be called during the
+        finalization of request handling, at (or near) the moment when
+        the response has (or should have) been sent -- unconditionally,
+        *also* in cases of serious internal errors.
         """
-        super().on_request_cleanup()
+        super().on_response_finish()
 
     def determine_all_x_forwarded_for(self) -> list[str] | None:
         if context_vars := self._context_vars:
@@ -5967,7 +6177,7 @@ class _OpinionatedConfCorrectorImpl:
       Then, if the `conf_corrector_params` dict contains the `"extensions"`
       item, load all *extensions* it specifies (see the description of
       the `extensions` param below...) -- in alphabetical order of the
-      *extension* class names. **Important**: the order of any further
+      *extension* class names. *Important:* the order of any further
       *extension*-related operations is always the order in which the
       *extensions* were loaded.
 
