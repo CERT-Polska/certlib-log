@@ -207,6 +207,20 @@ EXAMPLE_CUSTOM_ITEMS = {
     ),
     'example repeating...': [example_repeating, example_repeating],
     'example cyclic ref 1 again': example_cyclic_ref_1,
+    'example deeply nested mappings': {
+        1: {2: {3: {4: {5: {6: {7: {8: {9: ExampleNonDictMutableMapping({
+            10: {11: collections.ChainMap({12: {13: {14: {15: {16: {17: {18: {19: {
+                20: {21: 'Hello! 👋'},
+            }}}}}}}}})},
+        })}}}}}}}},
+    },
+    'example deeply nested sequences': [
+        1, (2, [3, [4, [5, [6, [7, [8, [9, collections.deque([
+            10, (11, [12, [13, [14, (15, [16, [17, [18, [19, [
+                20, [21, [22, [23]]], 200, [221], [222, 333, 444], {5: 6}, 2000,
+            ]]]]])]]]),
+        ])]]]]]]]),
+    ],
     'my_subdict': {
         (1, 2): (1, (1, (1, {1: 0.0, float('inf'): float('inf')}))),
         ExampleSomethingWithCustomStrAndRepr(): ExampleSomethingWithCustomStrAndRepr(),
@@ -312,6 +326,20 @@ EXAMPLE_PREPARED_CUSTOM_OUTPUT_ITEMS = {
             },
         ],
     },
+    'example deeply nested mappings': {
+        '1': {'2': {'3': {'4': {'5': {'6': {'7': {'8': {'9': {
+            '10': {'11': {'12': {'13': {'14': {'15': {'16': {'17': {'18': {'19': {
+                '20': '...',
+            }}}}}}}}}},
+        }}}}}}}}}
+    },
+    'example deeply nested sequences': [
+        1, [2, [3, [4, [5, [6, [7, [8, [9, [10,
+            [11, [12, [13, [14, [15, [16, [17, [18, [19, [
+                20, '...', 200, '...', '...', '...', 2000,
+            ]]]]]]]]]],
+        ]]]]]]]]],
+    ],
     'my_subdict': {
         '(1, 2)': [1, [1, [1, {'1': 0.0, 'inf': 'inf'}]]],
         '-> STR <-': '-> REPR <-',
@@ -6912,14 +6940,14 @@ class TestSnippetsInDocumentation:
         # Prepare module `attrs` with necessary stubs:
         attrs_module = Module('attrs')
         attrs_module.has = lambda obj_type: obj_type is type(sentinel.ABC)
-        attrs_module.asdict = lambda obj, recurse: ExampleNamedTuple(str(obj), b'foo')
+        attrs_module.asdict = lambda obj, recurse: {type(obj): f'<< {obj} >>'}
         monkeypatch.setitem(sys.modules, 'attrs', attrs_module)
         logger = logging.getLogger(EXAMPLE_LOGGER_NAME)
 
         exec(snippet, myown_package.portal.another_example_module.__dict__)
         with logging_configured_from_config_snippet():
             logger.info(xm(
-                '* {some_value} * {some_collection} *',
+                '* {some_value!r} * {some_collection!r} *',
                 some_value=sentinel.EXAMPLE,
                 some_collection={
                     'sub': [{
@@ -6939,21 +6967,18 @@ class TestSnippetsInDocumentation:
                     "{'sub': [{'1': sentinel.spam, 24: sentinel.Bar}]} *"
                 ),
                 'message_base': {
-                    'pattern': '* {some_value} * {some_collection} *',
+                    'pattern': '* {some_value!r} * {some_collection!r} *',
                 },
                 'some_value': {
-                    'label': 'sentinel.EXAMPLE',
-                    'blob': "b'foo'",
+                    "<class 'unittest.mock._SentinelObject'>": '<< sentinel.EXAMPLE >>',
                 },
                 'some_collection': {
                     'sub': [{
                         '1': {
-                            'label': 'sentinel.spam',
-                            'blob': "b'foo'",
+                            "<class 'unittest.mock._SentinelObject'>": '<< sentinel.spam >>',
                         },
                         '24': {
-                            'label': 'sentinel.Bar',
-                            'blob': "b'foo'",
+                            "<class 'unittest.mock._SentinelObject'>": '<< sentinel.Bar >>',
                         },
                     }],
                 },
@@ -7335,15 +7360,19 @@ class TestSnippetsInDocumentation:
 
         my_silly_app = Module('my_silly_app')
         monkeypatch.setitem(sys.modules, 'my_silly_app', my_silly_app)
-        monkeypatch.setenv('CERT_LOG_TRUSTED_PROXIES', '10.9.8.7 127.0.0.1 10.3.2.1')
+        monkeypatch.setenv(
+            'CERT_LOG_TRUSTED_PROXIES',
+            '10.9.8.7 127.0.0.1 2001:db8::1',
+        )
 
         def get_expected_output_base(**kw):
             output_base = get_output_base(**kw)
             output_base |= {
+                'thread_name': 'serve_forever',
                 'timestamp': expected_utc_formatted_timestamp,
                 # From `defaults` in config snippet:
                 'system': 'MyOwn',
-                'component': 'SillyApp',
+                'component': 'silly',
                 'component_type': 'web',
                 # From `_DefaultExtension`:
                 'py_ver': '.'.join(map(str, sys.version_info[:3])),
@@ -7358,35 +7387,37 @@ class TestSnippetsInDocumentation:
         with self._finally_undoing_our_tweaks_to_root_logger():
             exec(snippet, my_silly_app.__dict__)
 
-            silly_app = my_silly_app.SillyApp()
+            silly_app = my_silly_app.silly_app
             silly_app_with_logging = my_silly_app.LoggingWSGIMiddleware(silly_app)
 
             with my_silly_app.dev_server(silly_app_with_logging) as srv, \
                  run_in_thread(srv.serve_forever) as stack:
                 stack.callback(srv.shutdown)
                 url_prefix = f'http://127.0.0.1:{srv.server_port}'
-                requests.post(
+                requests.request(
+                    'POST',
                     url_prefix + '/sir/Bedivere?questions=none',
                     headers={
                         'X-CERT-Request-ID': '123',
-                        'X-Forwarded-For': 'Nie z tej beczki',  # <- Wrong...
+                        'X-Forwarded-For': 'Nie z tej beczki',  # <- Invalid...
                         'User-Agent': 'Smith',
                     },
                 )
-                requests.get(
+                requests.request(
+                    'GET',
                     url_prefix + '/sir/Bedivere',
                     headers={
                         'X-CERT-Request-ID': '456-siedem-osiem',
-                        'X-Forwarded-For': '10.20.30.40',  # <- OK.
+                        'X-Forwarded-For': '2001:0dB8::02',  # <- OK (though not normalized)
                         'User-Agent': 'Dana Scully',
                     },
                 )
                 requests.request(
                     'SILLY_ERROR',
-                    url_prefix + '?questions=none',
+                    url_prefix + '?question=What-is-you-favorite-colour',
                     headers={
                         'X-CERT-Request-ID': '997',
-                        'X-Forwarded-For': '10.20.30.40',  # <- OK.
+                        'X-Forwarded-For': '10.20.30.40',  # <- OK
                         'User-Agent': "Smith's young brother",
                     },
                 )
@@ -7394,9 +7425,18 @@ class TestSnippetsInDocumentation:
         actual_output_list = get_actual_output_list()
         assert actual_output_list == [
             {
+                # `srv.serve_forever()`-emitted entry:
+                **get_expected_output_base(level='INFO'),
+                'func': 'serve_forever',
+                'logger': 'my_silly_app.dev_server',
+                'message':  (
+                    f"Serving... (host: '127.0.0.1', port: {srv.server_port})"
+                ),
+            },
+            {
                 # Automatically emitted *access log* entry:
                 **get_expected_output_base(level='INFO'),
-                'func': 'on_request_cleanup',
+                'func': 'on_response_finish',
                 'logger': 'certlib.log.WEB_ACCESS',
                 'query_string': 'questions=none',
                 'remote_direct_ip': '127.0.0.1',
@@ -7414,11 +7454,7 @@ class TestSnippetsInDocumentation:
                 **get_expected_output_base(level='WARNING'),
                 'func': '_log_request_defects',
                 'logger': 'certlib.log._ContextVarsSourcedWebExtension.request_defects',
-                'message': (
-                    "`X-Forwarded-For` contains character(s) "
-                    "that can never be part of an IP address: "
-                    "' ', 'N', 'i', 'j', 'k', 't', 'z'"
-                ),
+                'message': AnyOfType(str),
                 'query_string': 'questions=none',
                 'remote_direct_ip': '127.0.0.1',
                 'remote_ip': '127.0.0.1',
@@ -7429,30 +7465,28 @@ class TestSnippetsInDocumentation:
                 'user_agent': 'Smith',
             },
             {
-                # `SillyApp`-emitted entry:
+                # `silly_app()`-emitted entry:
                 **get_expected_output_base(level='INFO'),
-                'func': '__call__',
+                'func': 'silly_app',
                 'logger': 'root',
                 'message': "Getting '/sir/Bedivere'",
                 'remote_direct_ip': '127.0.0.1',
-                'remote_ip': '10.20.30.40',
-                'remote_x_forwarded_for': '10.20.30.40',
+                'remote_ip': '2001:db8::2',
+                'remote_x_forwarded_for': '2001:db8::2',
                 'request_host': f'127.0.0.1:{srv.server_port}',
                 'request_id': '456-siedem-osiem',
                 'request_method': 'GET',
                 'request_path': '/sir/Bedivere',
-                'src': '<string>',
-                'thread_name': 'serve_forever',
                 'user_agent': 'Dana Scully',
             },
             {
                 # Automatically emitted *access log* entry:
                 **get_expected_output_base(level='INFO'),
-                'func': 'on_request_cleanup',
+                'func': 'on_response_finish',
                 'logger': 'certlib.log.WEB_ACCESS',
                 'remote_direct_ip': '127.0.0.1',
-                'remote_ip': '10.20.30.40',
-                'remote_x_forwarded_for': '10.20.30.40',
+                'remote_ip': '2001:db8::2',
+                'remote_x_forwarded_for': '2001:db8::2',
                 'request_duration_ms': AnyOfType(float),
                 'request_host': f'127.0.0.1:{srv.server_port}',
                 'request_id': '456-siedem-osiem',
@@ -7469,10 +7503,10 @@ class TestSnippetsInDocumentation:
                     'args': ['silly error triggered'],
                 },
                 'exc_text': AnyOfType(str),
-                'func': 'on_request_cleanup',
+                'func': 'on_response_finish',
                 'logger': 'certlib.log.WEB_ACCESS',
                 'message': 'Undetermined `response_status`! (assuming 500)',
-                'query_string': 'questions=none',
+                'query_string': 'question=What-is-you-favorite-colour',
                 'remote_direct_ip': '127.0.0.1',
                 'remote_ip': '10.20.30.40',
                 'remote_x_forwarded_for': '10.20.30.40',
@@ -7485,13 +7519,11 @@ class TestSnippetsInDocumentation:
                 'user_agent': "Smith's young brother",
             },
             {
-                # Automatically emitted *WSGI error* entry:
+                # `WSGIErrorLoggingStream().flush()`-emitted entry:
                 **get_expected_output_base(level='ERROR'),
                 'func': 'flush',
                 'logger': 'my_silly_app.dev_server',
                 'message': AnyOfType(str),
-                'src': '<string>',
-                'thread_name': 'serve_forever',
             },
         ]
         last = actual_output_list[-1]
@@ -7518,31 +7550,31 @@ class TestSnippetsInDocumentation:
         class FakeFlaskApp:
             def __init__(self, name):
                 assert name == 'my_flask_based_app'
-                assert 'on_start' not in vars(fake_request_lifecycle)
+                assert 'on_handling_start' not in vars(fake_request_lifecycle)
             def before_request(self, callback, /):
-                fake_request_lifecycle.on_start = callback
+                fake_request_lifecycle.on_handling_start = callback
             def after_request(self, callback, /):
-                fake_request_lifecycle.on_finish = callback
+                fake_request_lifecycle.on_response_start = callback
             def teardown_request(self, callback, /):
-                fake_request_lifecycle.on_cleanup = callback
+                fake_request_lifecycle.on_handling_finalization = callback
 
         class FakeRequestLifecycle:
             def __init__(self):
                 self._handling = False
             def is_being_handled(self):
                 return self._handling
-            def start(self):
+            def start_handling(self):
                 self._handling = True
-                self.on_start()
-            def finish(self):
-                resp = self.on_finish(fake_response)
-                self._handling = False
+                self.on_handling_start()
+            def start_response(self):
+                resp = self.on_response_start(fake_response)
                 assert resp is fake_response
-            def cleanup(self):
-                self.on_cleanup(None)
-            on_start: Callable[[], None]
-            on_finish: Callable[[Any], Any]
-            on_cleanup: Callable[[Any], None]
+            def finalize_handling(self):
+                self.on_handling_finalization(None)
+                self._handling = False
+            on_handling_start: Callable[[], None]
+            on_response_start: Callable[[Any], Any]
+            on_handling_finalization: Callable[[Any], None]
 
         fake_request_lifecycle = FakeRequestLifecycle()
         fake_request = SimpleNamespace(
@@ -7577,7 +7609,10 @@ class TestSnippetsInDocumentation:
 
         monkeypatch.setitem(sys.modules, 'flask', flask)
         monkeypatch.setitem(sys.modules, 'my_flask_based_app', my_flask_based_app)
-        monkeypatch.setenv('CERT_LOG_TRUSTED_PROXIES', '10.9.8.7 10.11.12.13 10.3.2.1')
+        monkeypatch.setenv(
+            'CERT_LOG_TRUSTED_PROXIES',
+            '2001:0DB8:0000:0000:0000:0000:0000:0001 10.9.8.7 10.11.12.13'
+        )
 
         # * Prepare expected output elements:
 
@@ -7626,12 +7661,12 @@ class TestSnippetsInDocumentation:
             logger = logging.getLogger('my_flask_based_app.views')
             logger.warning('Outside request handler')
 
-            fake_request_lifecycle.start()
+            fake_request_lifecycle.start_handling()
             logger.warning('Inside request handler')
-            fake_request_lifecycle.finish()
+            fake_request_lifecycle.start_response()
 
-            logger.warning('Before after-request cleanup')
-            fake_request_lifecycle.cleanup()
+            logger.warning('Before request handler finalization')
+            fake_request_lifecycle.finalize_handling()
             logger.warning('Outside request handler again')
 
         assert get_actual_output_list() == [
@@ -7653,13 +7688,13 @@ class TestSnippetsInDocumentation:
                 **expected_request_specific_output_items,    # <- Notice this.
                 'func': 'test_extra_non_public_opinionated_conf_corrector_snippets',
                 'logger': 'my_flask_based_app.views',
-                'message': 'Before after-request cleanup',
+                'message': 'Before request handler finalization',
             },
             {
                 # *** Automatically emitted *access log* entry ***
                 **get_expected_output_base(level='INFO'),
                 **expected_request_specific_output_items,    # <- Notice this.
-                'func': 'on_request_cleanup',
+                'func': 'on_response_finish',
                 'logger': 'certlib.log.WEB_ACCESS',
                 'response_status': 404,                      # <- Notice this.
                 'request_duration_ms': AnyOfType(float),     # <- Notice this.

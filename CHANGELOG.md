@@ -17,8 +17,8 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
 !!! note
 
     Subsections titled _**Unofficial**_ refer to *unofficial extras*
-    which are *not* part of the *public API* (so they are not covered
-    by the *Semantic Versioning* compatibility guarantees).
+    which are *not* part of the *public API* (so they are *not* covered
+    by the *Semantic Versioning* compatibility rules).
 
 ***
 
@@ -28,6 +28,14 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
 
 - [**aux**] Make the `test` part of the *development-only* dependencies
   include [`requests`](https://pypi.org/project/requests/).
+
+### Changed
+
+- [**lib**, **docs**] `StructuredLogsFormatter.prepare_value`: limit the
+  nesting depth of the method's results that are composite objects (such
+  as dicts and lists) to a maximum of 20 levels. This is customizable via
+  a new keyword-only parameter the method receives: `max_nesting_depth`.
+  ([\#39](https://github.com/CERT-Polska/certlib-log/issues/39))
 
 ### Fixed
 
@@ -43,59 +51,104 @@ The *public API* is documented in the [API Reference](https://certlib-log.readth
 ### Unofficial
 
 - [**lib**, **docs**] Add yet another subclass of `_WebExtension`:
-  `_ContextVarsSourcedWebExtension` -- to help configure logging
-  correctly (including emitting *access logs* automatically and
-  providing `_WebExtension`-specific *auto-makers*...) for web
-  applications based on libraries/frameworks for which there is
-  no dedicated subclass of `_WebExtension`.
+  `_ContextVarsSourcedWebExtension` -- to make it easier to configure
+  logging correctly (including all `_WebExtension`-specific *auto-makers*
+  and the automatic emission of *access logs*) for web applications based
+  on libraries/frameworks for which there is no dedicated subclass of
+  `_WebExtension` yet.
   ([\#37](https://github.com/CERT-Polska/certlib-log/issues/37))
 
-- [**lib**, **docs**] Modify/enhance and reorganize the responsibilities
-  of `_WebExtension`'s methods: `on_request_start`, `on_request_finish`
-  and `on_request_cleanup`. In particular, `on_request_cleanup` (rather
-  than `on_request_finish`) is now responsible for measuring durations
-  of requests and emitting *access logs* (formerly it emitted an *access
-  log* entry only if `on_request_finish` had not done that). When it comes
-  to `on_request_finish`, it just sets the actual value of the `self.req`
-  namespace's `response_status` attribute (which is also new); also, from
-  now on, `on_request_finish` is allowed to be called more than once per
-  request (unlike the other two methods). Moreover, `on_request_cleanup`
-  (rather than `on_request_start`) is now responsible for emitting any
-  logs with *request defect* warnings; this change also serves as a
-  bugfix -- by avoiding the previously occurring premature accesses to
-  `self.req`'s attributes (at a time when some of them had not yet been
-  set), which caused `AttributeError`, preventing *request defect*
-  warnings from being properly logged.
-  ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
+- [**lib**, **docs**] Improve/harden the behavior and modify/reorganize
+  the responsibilities of the three request-focused *callback methods*
+  provided by `_WebExtension` (and important for all its subclasses):
+  `on_request_start`, `on_request_finish`, `on_request_cleanup`; plus
+  -- accordingly -- rename them and their parameters. See the following
+  three bullet points...
+  ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36),
+  [\#40](https://github.com/CERT-Polska/certlib-log/issues/40))
+
+- [**lib**, **docs**] Rename `on_request_start` to `on_request`, and its
+  parameter from `request_start_arg` to `request_info`. Also, make this
+  method verify that the extension setup has been *completed* (i.e., the
+  required call to the `_complete_ext_setup` function has been made),
+  and raise a `RuntimeError` if it has not. This method still assigns
+  the value of its parameter (`request_info`, ex `request_start_arg`)
+  to an attribute of the `self.req` namespace, but the attribute name
+  changes from `start_arg` to `request_info`. In a similar vein, the
+  name of another attribute of `self.req` being set by this method
+  changes from `start_time` to `request_start_time`.
+
+- [**lib**, **docs**] Rename `on_request_finish` to `on_response`, and
+  its parameter from `request_finish_arg` to `response_info`. Limit the
+  responsibility of this method to setting the `self.req` namespace's
+  `response_status` attribute (a newly introduced one, by the way...) to
+  the response's integer status code; the method no longer emits *access
+  logs*. On the other hand, it is now allowed to be called more than once
+  per request (unlike the other two *callback methods*). Additionally, now
+  `on_response` verifies that it is being executed in the same *context*
+  (in the meaning related to the standard library's module `contextvars`)
+  in which the corresponding call to `on_request()` (ex `on_request_start`)
+  was made, *or* in a *context* derived from that one (i.e., directly or
+  indirectly created from it by calling `contextvars.copy_context()` or
+  `contextvars.Context.copy()`); if this requirement is not met, a
+  `RuntimeError` is raised.
+
+- [**lib**, **docs**] Rename `on_request_cleanup` to `on_response_finish`.
+  This method (rather than `on_response`, i.e., ex `on_request_finish`)
+  is now responsible for measuring durations of requests and emitting
+  *access logs* (formerly it was supposed to emit an *access log* entry
+  only if ex `on_request_finish` had not done that because of an error).
+  Also, this method (rather than `on_request`, ex `on_request_start`) is
+  now responsible for logging any *request defect* warnings; the latter
+  change also serves as a bugfix -- by avoiding the previously occurring
+  premature accesses to `self.req`'s attributes (at a time when some of
+  them had not yet been set), which used to raise an `AttributeError`,
+  preventing *request defect* warnings from being properly logged (here
+  let us note that now `on_request` creates and populates a collection of
+  warning messages and assigns it to the `request_defects` attribute of
+  `self.req`, leaving the job of logging them to this method). Apart from
+  all that, now `on_response_finish` verifies that it is being executed
+  in the exact same *context* (in the meaning related to the standard
+  library's module `contextvars`) in which the corresponding call to
+  `on_request()` (i.e., ex `on_request_start`) was made; if this is not
+  the case, a `RuntimeError` is raised.
 
 - [**lib**, **docs**] Clarify in the docstring of `_WebExtension`'s
-  method `request_host` that this method is supposed to return only
-  the value of the current request's `Host` header, if present (*not*
-  falling back to anything other than an empty string or `None`).
+  method `request_host` that this *auto-maker* is supposed to return
+  only the value of the current request's `Host` header, if present
+  (*not* falling back to anything else than an empty string or `None`).
   Consequently, adjust subclasses' `request_host` implementations where
   needed. ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
 
-- [**lib**, **docs**] Make the `_WebExtension.on_request_start` method
-  verify that the extension setup has been *completed* (i.e., that the
-  required call to the `_complete_ext_setup` function has been made),
-  and raise a `RuntimeError` if it has not.
-  ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
-
 - [**lib**] `_WebExtension`: rename two attributes of the `self.req`
-  namespace: `verified_remote_ip` and `verified_x_forwarded_for` -- to,
-  respectively, `__verified_remote_ip` and `__verified_x_forwarded_for`.
-  The intent is to emphasize that *no other code* should ever touch them.
-  ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
-
-- [**lib**] `_WebExtension`'s methods `determine_and_verify_remote_ip`
-  and `determine_and_verify_x_forwarded_for`: make the detection of
-  request defects slightly more strict by rejecting empty addresses.
+  namespace that have always been intended solely for internal use:
+  `verified_remote_ip` and `verified_x_forwarded_for` -- to, respectively,
+  `__verified_remote_ip` and `__verified_x_forwarded_for`. The purpose of
+  these renames is to clarify that *no other code* should ever touch them.
   ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
 
 - [**lib**, **docs**] Make the `_complete_ext_setup` function raise a
   `KeyError` if the name of a keyword argument passed to it does not
   match any actually instantiated *extension*'s `keyword`.
   ([\#36](https://github.com/CERT-Polska/certlib-log/issues/36))
+
+- [**lib**, **docs**] Now `_ContextBoundProperty`-made descriptors
+  require their *owner* classes to support setting arbitrary instance
+  arguments (which is the case for a typical Python class anyway).
+  ([\#40](https://github.com/CERT-Polska/certlib-log/issues/40))
+
+- [**lib**] `_WebExtension`'s methods `determine_and_verify_remote_ip`
+  and `determine_and_verify_x_forwarded_for`: ensure proper validation
+  of IPv4 and IPv6 addresses (failed validation causes that a suitable
+  *request defect* warning will be logged) as well as normalization of
+  the latter (to a *compressed* form), and fix how they are compared for
+  the purpose of matching trusted proxies (now: only after normalization).
+  By the way, IP addresses of trusted proxies (extracted, if any, from
+  the `CERT_LOG_TRUSTED_PROXIES` environment variable) are now validated
+  and normalized as well (when `determine_and_verify_remote_ip` is called;
+  successful validation makes the result be cached for all future calls;
+  failed validation just raises `ipaddress.AddressValueError`).
+  ([\#40](https://github.com/CERT-Polska/certlib-log/issues/40))
 
 
 ## [1.0.0-rc2] (2026-12-19)
